@@ -14,6 +14,7 @@ from jarvis_media_processor.media.inspect import inspect_media
 from jarvis_media_processor.output.mux import mux_mkv, validate_output_path
 from jarvis_media_processor.output.optimize import (
     OptimizeProfile,
+    OptimizeProgress,
     optimize_mkv,
     should_optimize_output,
 )
@@ -262,11 +263,25 @@ def _maybe_optimize_after_mux(
     size_before = output.stat().st_size
     emit(92.0, "optimize", f"Optimizing oversized output ({profile.value})")
     opt_tmp = work / "optimized.mkv"
+
+    def _on_optimize_progress(progress: OptimizeProgress) -> None:
+        # Map encode 0–100% into job progress band 92–99.
+        job_pct = 92.0 + min(100.0, progress.percent) * 0.07
+        eta = ""
+        if progress.eta_seconds is not None:
+            eta = f", ETA {int(progress.eta_seconds)}s"
+        emit(
+            job_pct,
+            "optimize",
+            f"Optimizing {progress.percent:.0f}%{eta}",
+        )
+
     optimize_mkv(
         output,
         opt_tmp,
         profile=profile,
         settings=cfg,
+        on_progress=_on_optimize_progress,
     )
     output.unlink(missing_ok=True)
     opt_tmp.replace(params.output_path)

@@ -14,8 +14,12 @@ from jarvis_media_processor.output import (
     OptimizeSpecError,
     OutputPathError,
     build_optimize_command,
+    format_optimize_progress_line,
     optimize_mkv,
+    parse_ffmpeg_speed,
+    parse_ffmpeg_timestamp,
     parse_language_list,
+    progress_from_ffmpeg_fields,
     select_streams,
     should_optimize_output,
 )
@@ -210,6 +214,50 @@ def test_select_streams_rejects_empty_audio_after_filter() -> None:
     )
     with pytest.raises(OptimizeSpecError, match="No audio streams selected"):
         select_streams(info, keep_audio=frozenset({"spa"}))
+
+
+def test_parse_ffmpeg_timestamp_and_speed() -> None:
+    assert parse_ffmpeg_timestamp("01:02:03.5") == pytest.approx(3723.5)
+    assert parse_ffmpeg_speed("1.25x") == pytest.approx(1.25)
+    assert parse_ffmpeg_speed("N/A") is None
+
+
+def test_progress_from_ffmpeg_fields_computes_percent_and_eta() -> None:
+    progress = progress_from_ffmpeg_fields(
+        {
+            "out_time_ms": "30000",
+            "speed": "2.0x",
+        },
+        total_seconds=120.0,
+    )
+    assert progress is not None
+    assert progress.percent == pytest.approx(25.0)
+    assert progress.out_time_seconds == pytest.approx(30.0)
+    assert progress.eta_seconds == pytest.approx(45.0)
+    line = format_optimize_progress_line(progress)
+    assert "25.0%" in line
+    assert "ETA" in line
+
+
+def test_build_optimize_command_includes_progress_flags() -> None:
+    settings = Settings(_env_file=None)
+    selected = select_streams(
+        _media(
+            _stream(0, StreamKind.VIDEO, codec_name="h264"),
+            _stream(1, StreamKind.AUDIO, language="eng"),
+        )
+    )
+    cmd = build_optimize_command(
+        "ffmpeg",
+        Path("in.mkv"),
+        Path("out.mkv"),
+        selected,
+        profile=OptimizeProfile.REMUX,
+        settings=settings,
+        with_progress=True,
+    )
+    assert "-progress" in cmd and cmd[cmd.index("-progress") + 1] == "pipe:1"
+    assert "-nostats" in cmd
 
 
 def test_build_optimize_command_remux_copies() -> None:
@@ -436,6 +484,34 @@ def test_optimize_audio_slim_reencodes_audio(tmp_path: Path) -> None:
     assert info.video_streams[0].codec_name in {"h264", "libx264"}
     assert all(a.codec_name == "aac" for a in info.audio_streams)
     assert {a.language for a in info.audio_streams} == {"eng", "spa"}
+
+
+@requires_ffmpeg
+def test_optimize_reports_progress_callback(tmp_path: Path) -> None:
+    source = _build_multi_track_fixture(tmp_path)
+    out = tmp_path / "progress.mkv"
+    settings = Settings(
+        _env_file=None,
+        optimize_audio_codec="aac",
+        optimize_audio_bitrate="128k",
+    )
+    seen: list[float] = []
+
+    def _cb(progress: object) -> None:
+        from jarvis_media_processor.output import OptimizeProgress
+
+        assert isinstance(progress, OptimizeProgress)
+        seen.append(progress.percent)
+
+    optimize_mkv(
+        source,
+        out,
+        profile=OptimizeProfile.AUDIO_SLIM,
+        settings=settings,
+        on_progress=_cb,
+    )
+    assert out.is_file()
+    assert seen, "expected at least one progress callback"
 
 
 @requires_ffmpeg

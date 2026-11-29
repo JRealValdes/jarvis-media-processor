@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -16,6 +19,8 @@ from jarvis_media_processor.media.models import MediaInfo, StreamKind
 from jarvis_media_processor.output.mux import validate_output_path
 
 logger = logging.getLogger(__name__)
+
+OptimizeProgressCallback = Callable[["OptimizeProgress"], None]
 
 
 class OptimizeProfile(StrEnum):
@@ -41,6 +46,17 @@ class OptimizeDecision:
 
     should_run: bool
     reason: str
+
+
+@dataclass(frozen=True)
+class OptimizeProgress:
+    """Progress snapshot while FFmpeg is encoding."""
+
+    percent: float
+    out_time_seconds: float
+    total_seconds: float | None
+    speed: float | None
+    eta_seconds: float | None
 
 
 @dataclass(frozen=True)
@@ -262,6 +278,92 @@ def _audio_encode_args(profile: OptimizeProfile, settings: Settings) -> list[str
     return args
 
 
+def parse_ffmpeg_timestamp(value: str) -> float | None:
+    """Parse ``HH:MM:SS.micro`` (or ``MM:SS.micro``) into seconds."""
+    raw = value.strip()
+    if not raw or raw == "N/A":
+        return None
+    parts = raw.split(":")
+    try:
+        if len(parts) == 3:
+            hours, minutes, seconds = parts
+            return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        if len(parts) == 2:
+            minutes, seconds = parts
+            return int(minutes) * 60 + float(seconds)
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def parse_ffmpeg_speed(value: str) -> float | None:
+    """Parse FFmpeg ``speed`` field (e.g. ``1.25x``) into a float multiplier."""
+    raw = value.strip().lower().rstrip("x")
+    if not raw or raw in {"n/a", "nan"}:
+        return None
+    try:
+        speed = float(raw)
+    except ValueError:
+        return None
+    return speed if speed > 0 else None
+
+
+def progress_from_ffmpeg_fields(
+    fields: dict[str, str],
+    *,
+    total_seconds: float | None,
+) -> OptimizeProgress | None:
+    """Build ``OptimizeProgress`` from one FFmpeg ``-progress`` key/value block."""
+    out_time: float | None = None
+    if "out_time_ms" in fields:
+        try:
+            out_time = max(0.0, int(fields["out_time_ms"]) / 1000.0)
+        except ValueError:
+            out_time = None
+    if out_time is None and "out_time" in fields:
+        out_time = parse_ffmpeg_timestamp(fields["out_time"])
+    if out_time is None:
+        return None
+
+    speed = parse_ffmpeg_speed(fields["speed"]) if "speed" in fields else None
+    percent = 0.0
+    eta: float | None = None
+    if total_seconds is not None and total_seconds > 0:
+        percent = min(100.0, max(0.0, (out_time / total_seconds) * 100.0))
+        remaining = max(0.0, total_seconds - out_time)
+        if speed is not None and speed > 0:
+            eta = remaining / speed
+    return OptimizeProgress(
+        percent=percent,
+        out_time_seconds=out_time,
+        total_seconds=total_seconds,
+        speed=speed,
+        eta_seconds=eta,
+    )
+
+
+def format_optimize_progress_line(progress: OptimizeProgress) -> str:
+    """Human-readable one-line progress for CLI / logs."""
+    parts = [f"{progress.percent:5.1f}%"]
+    if progress.total_seconds and progress.total_seconds > 0:
+        parts.append(
+            f"{progress.out_time_seconds:,.0f}s/{progress.total_seconds:,.0f}s"
+        )
+    else:
+        parts.append(f"{progress.out_time_seconds:,.0f}s")
+    if progress.speed is not None:
+        parts.append(f"{progress.speed:.2f}x")
+    if progress.eta_seconds is not None:
+        eta = int(progress.eta_seconds)
+        hours, rem = divmod(eta, 3600)
+        minutes, seconds = divmod(rem, 60)
+        if hours:
+            parts.append(f"ETA {hours:d}:{minutes:02d}:{seconds:02d}")
+        else:
+            parts.append(f"ETA {minutes:d}:{seconds:02d}")
+    return " | ".join(parts)
+
+
 def build_optimize_command(
     ffmpeg: str,
     source: Path,
@@ -270,6 +372,7 @@ def build_optimize_command(
     *,
     profile: OptimizeProfile,
     settings: Settings,
+    with_progress: bool = False,
 ) -> list[str]:
     """Build FFmpeg argv for an optimize pass (never burns subtitles)."""
     cmd: list[str] = [
@@ -278,9 +381,16 @@ def build_optimize_command(
         "-hide_banner",
         "-loglevel",
         "error",
-        "-i",
-        str(source),
     ]
+    if with_progress:
+        # Machine-readable progress on stdout; errors stay on stderr.
+        cmd.extend(["-progress", "pipe:1", "-nostats"])
+    cmd.extend(
+        [
+            "-i",
+            str(source),
+        ]
+    )
     for index in selected.video:
         cmd.extend(["-map", f"0:{index}"])
     for index in selected.audio:
@@ -302,6 +412,81 @@ def build_optimize_command(
     return cmd
 
 
+def _run_optimize_ffmpeg(
+    cmd: list[str],
+    *,
+    total_seconds: float | None,
+    on_progress: OptimizeProgressCallback | None,
+) -> None:
+    """Run FFmpeg, optionally streaming ``-progress`` updates to ``on_progress``."""
+    if on_progress is None:
+        completed = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if completed.returncode != 0:
+            stderr = (completed.stderr or "").strip()
+            raise RuntimeError(f"FFmpeg optimize failed: {stderr}")
+        return
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    stderr_chunks: list[str] = []
+
+    def _drain_stderr() -> None:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            stderr_chunks.append(line)
+
+    reader = threading.Thread(target=_drain_stderr, name="optimize-ffmpeg-stderr", daemon=True)
+    reader.start()
+
+    fields: dict[str, str] = {}
+    last_emit = 0.0
+    last_percent = -1.0
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = raw_line.strip()
+        if not line or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip()
+        if key == "progress":
+            snapshot = progress_from_ffmpeg_fields(fields, total_seconds=total_seconds)
+            fields = {}
+            if snapshot is None:
+                continue
+            now = time.monotonic()
+            # Throttle UI/job updates: ≥0.5s or ≥1% change, always on end.
+            if (
+                value == "end"
+                or snapshot.percent - last_percent >= 1.0
+                or now - last_emit >= 0.5
+            ):
+                on_progress(snapshot)
+                last_emit = now
+                last_percent = snapshot.percent
+            continue
+        fields[key] = value
+
+    reader.join(timeout=30)
+    returncode = proc.wait()
+    if returncode != 0:
+        stderr = "".join(stderr_chunks).strip()
+        raise RuntimeError(f"FFmpeg optimize failed: {stderr}")
+
+
 def optimize_mkv(
     source_path: Path | str,
     output_path: Path | str,
@@ -311,6 +496,7 @@ def optimize_mkv(
     keep_subs: frozenset[str] | str | None = None,
     settings: Settings | None = None,
     dry_run: bool = False,
+    on_progress: OptimizeProgressCallback | None = None,
 ) -> Path | list[str]:
     """Remux / re-encode a multi-track MKV with the given profile.
 
@@ -323,6 +509,7 @@ def optimize_mkv(
         keep_subs: Optional subtitle language filter (``None`` = all).
         settings: Optional settings override.
         dry_run: When True, return the FFmpeg argv without running it.
+        on_progress: Optional callback for percent / ETA while encoding.
 
     Returns:
         Resolved output path, or the FFmpeg argv when ``dry_run`` is True.
@@ -361,21 +548,16 @@ def optimize_mkv(
         selected,
         profile=profile_enum,
         settings=cfg,
+        with_progress=on_progress is not None,
     )
     logger.debug("Optimize MKV (%s): %s", profile_enum, " ".join(cmd))
 
     if dry_run:
         return cmd
 
-    completed = subprocess.run(
+    _run_optimize_ffmpeg(
         cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        total_seconds=info.duration_seconds,
+        on_progress=on_progress,
     )
-    if completed.returncode != 0:
-        stderr = (completed.stderr or "").strip()
-        raise RuntimeError(f"FFmpeg optimize failed: {stderr}")
     return out
