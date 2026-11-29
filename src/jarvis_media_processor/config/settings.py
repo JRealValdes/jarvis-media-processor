@@ -275,6 +275,62 @@ class Settings(BaseSettings):
         description="Low-pass corner before onset envelope.",
     )
 
+    # Optimize / compress oversized multi-track MKVs
+    optimize_archive_crf: int = Field(
+        default=18,
+        ge=0,
+        le=51,
+        description="libx265 CRF for the archive optimize profile (near-transparent).",
+    )
+    optimize_balanced_crf: int = Field(
+        default=21,
+        ge=0,
+        le=51,
+        description="libx265 CRF for the balanced optimize profile.",
+    )
+    optimize_x265_preset: str = Field(
+        default="medium",
+        description="libx265 preset for archive/balanced optimize profiles.",
+    )
+    optimize_audio_codec: str = Field(
+        default="libopus",
+        description="Audio encoder for archive/balanced/audio-slim optimize profiles.",
+    )
+    optimize_audio_bitrate: str = Field(
+        default="384k",
+        description=(
+            "Audio bitrate for optimize re-encode profiles "
+            "(384k suits 5.1 Opus/AAC better than stereo-oriented 192k)."
+        ),
+    )
+    jobs_optimize_after_mux: bool = Field(
+        default=True,
+        description=(
+            "After a successful mux in graft jobs, optionally run optimize when "
+            "the output exceeds JMP_OPTIMIZE_SIZE_THRESHOLD_BYTES and codec gates."
+        ),
+    )
+    optimize_size_threshold_bytes: int = Field(
+        default=6 * 1024 * 1024 * 1024,
+        ge=1,
+        description=(
+            "Minimum output size (bytes) before post-mux optimize is considered "
+            "(default 6 GiB)."
+        ),
+    )
+    optimize_skip_efficient_max_bitrate_bps: int = Field(
+        default=15_000_000,
+        ge=1,
+        description=(
+            "Skip post-mux optimize when video is already HEVC/AV1/VP9 at or below "
+            "this bitrate (bits/s), even if the file exceeds the size threshold."
+        ),
+    )
+    jobs_optimize_profile: str = Field(
+        default="archive",
+        description="Optimize profile used by post-mux job step (archive|balanced|...).",
+    )
+
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(
         default=0.45,

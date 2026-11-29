@@ -109,7 +109,7 @@ uv run jmp reconstruct path/to/donor.mkv .jmp/alignment/alignment.json --base-du
 Typical path from a base/donor pair to a playable MKV:
 
 ```text
-align → reconstruct → fine-warp → mux
+align → reconstruct → fine-warp → mux → [optimize if oversized]
 ```
 
 ```bash
@@ -128,10 +128,13 @@ Submit a full graft as a persisted job (status under `JMP_WORK_DIR/jobs/`):
 
 ```bash
 uv run jmp job submit path/to/base.mkv path/to/donor.mkv -o out.mkv
+uv run jmp job submit path/to/base.mkv path/to/donor.mkv -o out.mkv --no-optimize
 uv run jmp job status <job-id>
 uv run jmp job list
 uv run jmp job cancel <job-id>
 ```
+
+After mux, jobs may run **`optimize`** when the output is over the size threshold (default 6 GiB) and the video is not already an efficient HEVC/AV1/VP9 encode. Disable per job with `--no-optimize`, or globally with `JMP_JOBS_OPTIMIZE_AFTER_MUX=false`.
 
 ### Batch / folder workflows
 
@@ -171,6 +174,30 @@ uv run jmp mux path/to/base.mkv path/to/donor_on_base_fine.wav -o out.mkv \
   --donor-language spa --donor-title "Spanish (reconstructed)"
 ```
 
+### Optimize / compress
+
+Shrink an already-complete multi-track MKV (e.g. a remux that has the languages you want but is too large). Soft subtitles stay selectable — never burned in.
+
+Profiles:
+
+| Profile | Video | Audio |
+|---------|-------|-------|
+| `archive` | HEVC (`libx265`) CRF ~18 (default) | re-encode (`JMP_OPTIMIZE_AUDIO_*`) |
+| `balanced` | HEVC CRF ~21 | re-encode |
+| `audio-slim` | stream copy | re-encode only |
+| `remux` | stream copy | stream copy (drop unwanted tracks) |
+
+```bash
+uv run jmp optimize path/to/big.mkv -o path/to/smaller.mkv
+uv run jmp optimize path/to/big.mkv -o out.mkv --profile archive
+uv run jmp optimize path/to/big.mkv -o out.mkv --profile remux \
+  --keep-audio spa,eng --keep-subs spa,eng
+uv run jmp optimize path/to/big.mkv -o out.mkv --dry-run
+uv run jmp optimize path/to/big.mkv -o out.mkv --no-progress
+```
+
+Live percent / ETA prints on stderr while encoding (disable with `--no-progress`). Omit `--keep-audio` / `--keep-subs` to keep every track of that kind. CRF and audio encoder defaults are under `JMP_OPTIMIZE_*` (see `.env.example`).
+
 ## Development
 
 ```bash
@@ -201,6 +228,15 @@ Settings live in `jarvis_media_processor.config.settings.Settings` and are loade
 | `JMP_SCHEDULE_RETRY_FAILED` | `false` | Re-queue failed pairs on schedule ticks |
 | `JMP_FFMPEG_PATH` | `ffmpeg` | FFmpeg executable |
 | `JMP_FFPROBE_PATH` | `ffprobe` | FFprobe executable |
+| `JMP_OPTIMIZE_ARCHIVE_CRF` | `18` | libx265 CRF for `jmp optimize --profile archive` |
+| `JMP_OPTIMIZE_BALANCED_CRF` | `21` | libx265 CRF for `balanced` |
+| `JMP_OPTIMIZE_X265_PRESET` | `medium` | libx265 preset |
+| `JMP_OPTIMIZE_AUDIO_CODEC` | `libopus` | Audio encoder for non-`remux` profiles |
+| `JMP_OPTIMIZE_AUDIO_BITRATE` | `384k` | Audio bitrate for those profiles (5.1-friendly) |
+| `JMP_JOBS_OPTIMIZE_AFTER_MUX` | `true` | Consider post-mux optimize in graft jobs |
+| `JMP_OPTIMIZE_SIZE_THRESHOLD_BYTES` | `6442450944` | Size gate (6 GiB) before post-mux optimize |
+| `JMP_OPTIMIZE_SKIP_EFFICIENT_MAX_BITRATE_BPS` | `15000000` | Skip if already HEVC/AV1/VP9 at/below this bitrate |
+| `JMP_JOBS_OPTIMIZE_PROFILE` | `archive` | Profile used by the post-mux job step |
 | `JMP_FINE_WARP_*` | (see Settings) | Dense residual lag field after reconstruct — [docs/fine-warp.md](docs/fine-warp.md) |
 
 ## Package layout
@@ -214,7 +250,7 @@ src/jarvis_media_processor/
   video/         # Frame matching / activity
   alignment/     # Sync model + curve walk
   reconstruct/   # Donor on base timeline + fine-warp
-  output/        # MKV mux
+  output/        # MKV mux + optimize/compress
   report/        # Processing reports / validation
   jobs/          # Standalone job runner + store
   batch/         # Folder pairing + batch enqueue

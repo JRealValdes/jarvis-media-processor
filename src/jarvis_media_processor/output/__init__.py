@@ -1,4 +1,4 @@
-"""Output MKV generation and muxing."""
+"""Output MKV generation, muxing, and optimize/compress."""
 
 from jarvis_media_processor.output.mux import (
     OutputPathError,
@@ -9,13 +9,45 @@ from jarvis_media_processor.output.mux import (
     parse_subtitle_spec,
     validate_output_path,
 )
+from jarvis_media_processor.output.optimize import (
+    OptimizeDecision,
+    OptimizeProgress,
+    OptimizeProfile,
+    OptimizeSpecError,
+    SelectedStreams,
+    build_optimize_command,
+    estimate_video_bitrate_bps,
+    format_optimize_progress_line,
+    optimize_mkv,
+    parse_ffmpeg_speed,
+    parse_ffmpeg_timestamp,
+    parse_language_list,
+    progress_from_ffmpeg_fields,
+    select_streams,
+    should_optimize_output,
+)
 
 __all__ = [
+    "OptimizeDecision",
+    "OptimizeProgress",
+    "OptimizeProfile",
+    "OptimizeSpecError",
     "OutputPathError",
+    "SelectedStreams",
     "SubtitleSpecError",
     "SubtitleTrack",
     "build_mux_mkv_command",
+    "build_optimize_command",
+    "estimate_video_bitrate_bps",
+    "format_optimize_progress_line",
     "mux_mkv",
+    "optimize_mkv",
+    "parse_ffmpeg_speed",
+    "parse_ffmpeg_timestamp",
+    "parse_language_list",
     "parse_subtitle_spec",
+    "progress_from_ffmpeg_fields",
+    "select_streams",
+    "should_optimize_output",
     "validate_output_path",
 ]
