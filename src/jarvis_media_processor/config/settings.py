@@ -314,8 +314,7 @@ class Settings(BaseSettings):
         default=6 * 1024 * 1024 * 1024,
         ge=1,
         description=(
-            "Minimum output size (bytes) before post-mux optimize is considered "
-            "(default 6 GiB)."
+            "Minimum output size (bytes) before post-mux optimize is considered (default 6 GiB)."
         ),
     )
     optimize_skip_efficient_max_bitrate_bps: int = Field(
@@ -329,6 +328,94 @@ class Settings(BaseSettings):
     jobs_optimize_profile: str = Field(
         default="archive",
         description="Optimize profile used by post-mux job step (archive|balanced|...).",
+    )
+
+    # Nightly library optimize (movies-first; see docs/nightly-library-optimize.md)
+    nightly_movies_dir: Path | None = Field(
+        default=None,
+        description=(
+            "Root directory of the movie library for ``jmp nightly`` "
+            "(scan only; originals are never modified in Phase 1)."
+        ),
+    )
+    nightly_state_dir: Path | None = Field(
+        default=None,
+        description=(
+            "Optional override for nightly state root. Default: ``JMP_WORK_DIR/nightly``."
+        ),
+    )
+    nightly_window_start: str = Field(
+        default="02:30",
+        description="Soft overnight window start (HH:MM, local time).",
+    )
+    nightly_window_finish: str = Field(
+        default="07:00",
+        description=(
+            "Soft overnight window finish (HH:MM, local time). After this time, "
+            "finish the current atomic unit then stop."
+        ),
+    )
+    nightly_max_pending: int = Field(
+        default=3,
+        ge=0,
+        description="Maximum outstanding compression proposals awaiting decision.",
+    )
+    nightly_pipeline_enabled: bool = Field(
+        default=True,
+        description=(
+            "Soft switch for the heavy overnight tick. When False, ``jmp nightly tick`` no-ops."
+        ),
+    )
+    nightly_optimize_profile: str = Field(
+        default="archive",
+        description="Optimize profile used when creating a nightly compression proposal.",
+    )
+    nightly_demo_seconds: int = Field(
+        default=300,
+        ge=30,
+        description="Target length of the comparative before/after demo (seconds).",
+    )
+    nightly_segment_seconds: int = Field(
+        default=30,
+        ge=5,
+        description="Length of each demo segment sampled across the film (seconds).",
+    )
+    nightly_duration_tolerance_seconds: float = Field(
+        default=1.0,
+        ge=0.0,
+        description="Allowed |compressed − original| duration delta for health check.",
+    )
+    nightly_create_proposal: bool = Field(
+        default=True,
+        description=(
+            "When True, after ranking a winner the tick may compress + health-check + "
+            "build a demo. Set False for assess/rank-only behavior."
+        ),
+    )
+    nightly_ui_enabled: bool = Field(
+        default=True,
+        description="Soft switch for ``jmp nightly serve`` (Review API + UI).",
+    )
+    nightly_ui_host: str = Field(
+        default="127.0.0.1",
+        description="Bind host for the nightly review UI (prefer LAN bind on NAS).",
+    )
+    nightly_ui_port: int = Field(
+        default=8787,
+        ge=1,
+        le=65535,
+        description="TCP port for the nightly review UI.",
+    )
+    nightly_ui_token: str | None = Field(
+        default=None,
+        description=(
+            "Optional shared secret for Review UI/API. When set, requests must send "
+            "header ``X-JMP-Token`` or query ``?token=``."
+        ),
+    )
+    nightly_notify_webhook_url: str | None = Field(
+        default=None,
+        description="Optional webhook URL POSTed when a proposal becomes ready.",
     )
 
     # Processing report / manual-review thresholds

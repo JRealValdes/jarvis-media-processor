@@ -17,6 +17,7 @@ from jarvis_media_processor.cli.inspect_cmd import inspect_command
 from jarvis_media_processor.cli.job_cmd import job_app
 from jarvis_media_processor.cli.match_visual_cmd import match_visual_command
 from jarvis_media_processor.cli.mux_cmd import mux_command
+from jarvis_media_processor.cli.nightly_cmd import nightly_app
 from jarvis_media_processor.cli.optimize_cmd import optimize_assess_command, optimize_command
 from jarvis_media_processor.cli.reconstruct_cmd import reconstruct_command
 from jarvis_media_processor.cli.schedule_cmd import schedule_app
@@ -43,6 +44,7 @@ app.command("optimize-assess")(optimize_assess_command)
 app.add_typer(job_app, name="job")
 app.add_typer(batch_app, name="batch")
 app.add_typer(schedule_app, name="schedule")
+app.add_typer(nightly_app, name="nightly")
 app.add_typer(fixtures_app, name="fixtures")
 
 logger = logging.getLogger(__name__)

@@ -164,6 +164,23 @@ uv run jmp schedule show
 
 Rationale and cron / systemd / Task Scheduler examples: [docs/scheduled-execution.md](docs/scheduled-execution.md).
 
+### Nightly library optimize (movies)
+
+Overnight scan/assess/rank, then compress the winner into a proposal with health check + split-screen demo (accept/reject UI is next). Prefer OS scheduler → `jmp nightly tick`. Soft window default **02:30–07:00**; max **3** pending proposals. Library originals are never replaced until a later accept step.
+
+```bash
+uv run jmp nightly show
+uv run jmp nightly plan path/to/movies
+uv run jmp nightly tick path/to/movies
+uv run jmp nightly tick path/to/movies --dry-run
+uv run jmp nightly serve
+uv run jmp nightly proposals list
+uv run jmp nightly proposals accept <id>
+uv run jmp nightly proposals reject <id>
+```
+
+Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
+
 ### Mux
 
 Stream-copy base A/V and attach the reconstructed (or fine-warped) donor audio as an extra track:
@@ -228,6 +245,11 @@ Settings live in `jarvis_media_processor.config.settings.Settings` and are loade
 | `JMP_BATCH_OUTPUT_DIR` | (unset) | Default batch output root |
 | `JMP_SCHEDULE_INTERVAL_SECONDS` | `3600` | Default `jmp schedule loop` interval |
 | `JMP_SCHEDULE_RETRY_FAILED` | `false` | Re-queue failed pairs on schedule ticks |
+| `JMP_NIGHTLY_MOVIES_DIR` | (unset) | Movie library root for `jmp nightly` |
+| `JMP_NIGHTLY_WINDOW_START` | `02:30` | Soft overnight window start |
+| `JMP_NIGHTLY_WINDOW_FINISH` | `07:00` | Soft overnight window finish |
+| `JMP_NIGHTLY_MAX_PENDING` | `3` | Max pending compression proposals |
+| `JMP_NIGHTLY_PIPELINE_ENABLED` | `true` | Soft enable for overnight ticks |
 | `JMP_FFMPEG_PATH` | `ffmpeg` | FFmpeg executable |
 | `JMP_FFPROBE_PATH` | `ffprobe` | FFprobe executable |
 | `JMP_OPTIMIZE_ARCHIVE_CRF` | `18` | libx265 CRF for `jmp optimize --profile archive` |
@@ -257,6 +279,7 @@ src/jarvis_media_processor/
   jobs/          # Standalone job runner + store
   batch/         # Folder pairing + batch enqueue
   schedule/      # Unattended ticks (OS scheduler preferred)
+  nightly/       # Overnight library optimize (assess / propose / review)
   api/           # HTTP API (planned)
 ```
 

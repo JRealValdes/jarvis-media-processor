@@ -11,14 +11,17 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "JRealValdes" }]
 dependencies = [
+    "fastapi>=0.165.0",
     "imagehash>=4.3.2",
     "numpy>=2.4.6",
     "pillow>=13.0.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
     "python-dotenv>=1.0",
+    "python-multipart>=0.0.34",
     "scipy>=1.17.1",
     "typer>=0.12",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 [dependency-groups]
@@ -28,6 +31,7 @@ dev = [
     "mypy>=1.13",
     "scipy-stubs>=1.17.1.5",
     "types-pillow>=10.2.0.20240822",
+    "httpx>=0.29.0",
 ]
 
 [project.scripts]
