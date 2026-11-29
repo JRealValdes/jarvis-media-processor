@@ -194,9 +194,11 @@ uv run jmp optimize path/to/big.mkv -o out.mkv --profile remux \
   --keep-audio spa,eng --keep-subs spa,eng
 uv run jmp optimize path/to/big.mkv -o out.mkv --dry-run
 uv run jmp optimize path/to/big.mkv -o out.mkv --no-progress
+uv run jmp optimize-assess path/to/big.mkv
 ```
 
 Live percent / ETA prints on stderr while encoding (disable with `--no-progress`). Omit `--keep-audio` / `--keep-subs` to keep every track of that kind. CRF and audio encoder defaults are under `JMP_OPTIMIZE_*` (see `.env.example`).
+`jmp optimize-assess` provides a heuristic preflight score and estimated reduction range; it is guidance, not an exact final-size prediction.
 
 ## Development
 

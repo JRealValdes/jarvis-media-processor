@@ -11,10 +11,12 @@ import typer
 from jarvis_media_processor.audio import FFmpegNotFoundError
 from jarvis_media_processor.config import get_settings
 from jarvis_media_processor.media import MediaFileNotFoundError
+from jarvis_media_processor.media.inspect import inspect_media
 from jarvis_media_processor.output import (
     OptimizeProfile,
     OptimizeProgress,
     OptimizeSpecError,
+    assess_optimize_potential,
     OutputPathError,
     format_optimize_progress_line,
     optimize_mkv,
@@ -115,3 +117,45 @@ def optimize_command(
     if not no_progress:
         sys.stderr.write("\n")
     typer.echo(str(result))
+
+
+def optimize_assess_command(
+    source: Annotated[Path, typer.Argument(help="Input media path to assess.")],
+) -> None:
+    """Estimate if optimize is likely worthwhile before encoding."""
+    settings = get_settings()
+    try:
+        if not source.is_file():
+            raise MediaFileNotFoundError(f"Media file not found: {source}")
+        info = inspect_media(source, settings=settings)
+        assessment = assess_optimize_potential(
+            source,
+            info,
+            size_threshold_bytes=settings.optimize_size_threshold_bytes,
+            skip_efficient_max_bitrate_bps=settings.optimize_skip_efficient_max_bitrate_bps,
+        )
+    except (MediaFileNotFoundError, ValueError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+
+    bitrate = (
+        f"{assessment.video_bitrate_bps} bps"
+        if assessment.video_bitrate_bps is not None
+        else "unknown"
+    )
+    bpppf = (
+        f"{assessment.bits_per_pixel_frame:.4f}"
+        if assessment.bits_per_pixel_frame is not None
+        else "unknown"
+    )
+    typer.echo(f"Potential: {assessment.level.value.upper()} ({assessment.score}/100)")
+    typer.echo(f"Recommend optimize: {'yes' if assessment.recommend_optimize else 'no'}")
+    typer.echo(
+        "Estimated reduction: "
+        f"{assessment.estimated_reduction_min_percent}%–"
+        f"{assessment.estimated_reduction_max_percent}%"
+    )
+    typer.echo(f"Video codec: {assessment.video_codec or 'unknown'}")
+    typer.echo(f"Estimated video bitrate: {bitrate}")
+    typer.echo(f"Bits/pixel/frame: {bpppf}")
+    typer.echo(f"Reason: {assessment.reason}")

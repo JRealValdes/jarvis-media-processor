@@ -12,7 +12,9 @@ from jarvis_media_processor.media.models import FormatInfo, MediaInfo, StreamInf
 from jarvis_media_processor.output import (
     OptimizeProfile,
     OptimizeSpecError,
+    OptimizePotentialLevel,
     OutputPathError,
+    assess_optimize_potential,
     build_optimize_command,
     format_optimize_progress_line,
     optimize_mkv,
@@ -159,6 +161,68 @@ def test_should_optimize_runs_for_fat_hevc_remux(tmp_path: Path) -> None:
     )
     assert decision.should_run is True
     assert "warrants" in decision.reason
+
+
+def test_assess_optimize_potential_high_for_large_h264(tmp_path: Path) -> None:
+    path = tmp_path / "fat-h264.mkv"
+    path.write_bytes(b"x" * (8 * 1024 * 1024))
+    video = StreamInfo(
+        index=0,
+        kind=StreamKind.VIDEO,
+        codec_name="h264",
+        bitrate=20_000_000,
+        width=3840,
+        height=2160,
+        avg_frame_rate="24/1",
+        avg_frame_rate_fps=24.0,
+    )
+    info = MediaInfo(
+        path=path,
+        format=FormatInfo(duration_seconds=1200.0, size_bytes=path.stat().st_size),
+        streams=[video],
+        video_streams=[video],
+        audio_streams=[],
+    )
+    assessment = assess_optimize_potential(
+        path,
+        info,
+        size_threshold_bytes=6 * 1024 * 1024,
+        skip_efficient_max_bitrate_bps=15_000_000,
+    )
+    assert assessment.level is OptimizePotentialLevel.HIGH
+    assert assessment.recommend_optimize is True
+    assert assessment.estimated_reduction_max_percent >= 30
+
+
+def test_assess_optimize_potential_low_for_efficient_hevc(tmp_path: Path) -> None:
+    path = tmp_path / "lean-hevc.mkv"
+    path.write_bytes(b"x" * (2 * 1024 * 1024))
+    video = StreamInfo(
+        index=0,
+        kind=StreamKind.VIDEO,
+        codec_name="hevc",
+        bitrate=6_000_000,
+        width=3840,
+        height=2160,
+        avg_frame_rate="24/1",
+        avg_frame_rate_fps=24.0,
+    )
+    info = MediaInfo(
+        path=path,
+        format=FormatInfo(duration_seconds=1200.0, size_bytes=path.stat().st_size),
+        streams=[video],
+        video_streams=[video],
+        audio_streams=[],
+    )
+    assessment = assess_optimize_potential(
+        path,
+        info,
+        size_threshold_bytes=6 * 1024 * 1024,
+        skip_efficient_max_bitrate_bps=15_000_000,
+    )
+    assert assessment.level is OptimizePotentialLevel.LOW
+    assert assessment.recommend_optimize is False
+    assert assessment.estimated_reduction_max_percent <= 12
 
 
 def test_parse_language_list_none_keeps_all() -> None:
