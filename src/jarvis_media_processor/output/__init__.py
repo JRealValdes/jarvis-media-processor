@@ -11,9 +11,12 @@ from jarvis_media_processor.output.mux import (
 )
 from jarvis_media_processor.output.optimize import (
     OptimizeDecision,
+    OptimizePotentialAssessment,
+    OptimizePotentialLevel,
     OptimizeProgress,
     OptimizeProfile,
     OptimizeSpecError,
+    assess_optimize_potential,
     SelectedStreams,
     build_optimize_command,
     estimate_video_bitrate_bps,
@@ -29,6 +32,8 @@ from jarvis_media_processor.output.optimize import (
 
 __all__ = [
     "OptimizeDecision",
+    "OptimizePotentialAssessment",
+    "OptimizePotentialLevel",
     "OptimizeProgress",
     "OptimizeProfile",
     "OptimizeSpecError",
@@ -36,6 +41,7 @@ __all__ = [
     "SelectedStreams",
     "SubtitleSpecError",
     "SubtitleTrack",
+    "assess_optimize_potential",
     "build_mux_mkv_command",
     "build_optimize_command",
     "estimate_video_bitrate_bps",

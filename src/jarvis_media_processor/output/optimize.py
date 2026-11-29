@@ -48,6 +48,14 @@ class OptimizeDecision:
     reason: str
 
 
+class OptimizePotentialLevel(StrEnum):
+    """Heuristic chance of useful size reduction at near-transparent quality."""
+
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 @dataclass(frozen=True)
 class OptimizeProgress:
     """Progress snapshot while FFmpeg is encoding."""
@@ -57,6 +65,21 @@ class OptimizeProgress:
     total_seconds: float | None
     speed: float | None
     eta_seconds: float | None
+
+
+@dataclass(frozen=True)
+class OptimizePotentialAssessment:
+    """Heuristic preflight estimate for optimize usefulness."""
+
+    score: int
+    level: OptimizePotentialLevel
+    recommend_optimize: bool
+    estimated_reduction_min_percent: int
+    estimated_reduction_max_percent: int
+    reason: str
+    video_codec: str | None
+    video_bitrate_bps: int | None
+    bits_per_pixel_frame: float | None
 
 
 @dataclass(frozen=True)
@@ -133,6 +156,157 @@ def estimate_video_bitrate_bps(info: MediaInfo, file_size_bytes: int) -> int | N
     if info.format.bitrate is not None and info.format.bitrate > 0:
         return int(info.format.bitrate)
     return None
+
+
+def _estimate_bits_per_pixel_frame(info: MediaInfo, bitrate_bps: int | None) -> float | None:
+    if bitrate_bps is None or bitrate_bps <= 0 or not info.video_streams:
+        return None
+    video = info.video_streams[0]
+    width = video.width
+    height = video.height
+    fps = video.avg_frame_rate_fps
+    if (
+        width is None
+        or height is None
+        or fps is None
+        or width <= 0
+        or height <= 0
+        or fps <= 0
+    ):
+        return None
+    return float(bitrate_bps) / (width * height * fps)
+
+
+def assess_optimize_potential(
+    path: Path,
+    info: MediaInfo,
+    *,
+    size_threshold_bytes: int,
+    skip_efficient_max_bitrate_bps: int,
+) -> OptimizePotentialAssessment:
+    """Estimate if optimize is likely to reduce size with near-transparent quality."""
+    if not info.video_streams:
+        return OptimizePotentialAssessment(
+            score=0,
+            level=OptimizePotentialLevel.LOW,
+            recommend_optimize=False,
+            estimated_reduction_min_percent=0,
+            estimated_reduction_max_percent=0,
+            reason="No video stream detected",
+            video_codec=None,
+            video_bitrate_bps=None,
+            bits_per_pixel_frame=None,
+        )
+
+    video = info.video_streams[0]
+    raw_codec = (video.codec_name or "unknown").lower()
+    codec = "hevc" if raw_codec == "h265" else raw_codec
+    size_bytes = path.stat().st_size if path.is_file() else (info.format.size_bytes or 0)
+    bitrate_bps = estimate_video_bitrate_bps(info, size_bytes)
+    bpppf = _estimate_bits_per_pixel_frame(info, bitrate_bps)
+
+    score = 0
+    reasons: list[str] = []
+    efficient = codec in _EFFICIENT_VIDEO_CODECS
+    if efficient:
+        score += 8
+        reasons.append(f"already efficient codec ({codec})")
+    else:
+        score += 25
+        reasons.append(f"legacy/less efficient codec ({codec})")
+
+    if bitrate_bps is not None:
+        if efficient:
+            if bitrate_bps > skip_efficient_max_bitrate_bps:
+                score += 25
+                reasons.append(
+                    f"efficient codec but high bitrate ({bitrate_bps} bps > "
+                    f"{skip_efficient_max_bitrate_bps} bps)"
+                )
+            else:
+                score += 5
+                reasons.append(
+                    f"efficient codec at moderate bitrate ({bitrate_bps} bps)"
+                )
+        elif bitrate_bps >= 8_000_000:
+            score += 20
+            reasons.append(f"high bitrate ({bitrate_bps} bps)")
+        elif bitrate_bps >= 4_000_000:
+            score += 12
+            reasons.append(f"moderate bitrate ({bitrate_bps} bps)")
+        else:
+            score += 5
+            reasons.append(f"lower bitrate ({bitrate_bps} bps)")
+
+    if bpppf is not None:
+        target_bpppf = 0.055 if efficient else 0.09
+        pressure = bpppf / target_bpppf
+        if pressure < 0.9:
+            score += 2
+            reasons.append("already compact for its resolution/fps")
+        elif pressure < 1.2:
+            score += 8
+            reasons.append("near normal density for its resolution/fps")
+        elif pressure < 1.6:
+            score += 18
+            reasons.append("some extra bitrate density")
+        elif pressure < 2.2:
+            score += 30
+            reasons.append("high bitrate density")
+        else:
+            score += 40
+            reasons.append("very high bitrate density")
+
+    if size_bytes > size_threshold_bytes:
+        score += 12
+        reasons.append(
+            f"large file ({size_bytes} bytes > threshold {size_threshold_bytes} bytes)"
+        )
+    elif size_bytes > (size_threshold_bytes // 2):
+        score += 6
+        reasons.append(f"size approaching threshold ({size_bytes} bytes)")
+
+    score = max(0, min(100, score))
+    if score >= 65:
+        level = OptimizePotentialLevel.HIGH
+    elif score >= 40:
+        level = OptimizePotentialLevel.MEDIUM
+    else:
+        level = OptimizePotentialLevel.LOW
+
+    if efficient and bitrate_bps is not None and bitrate_bps <= skip_efficient_max_bitrate_bps:
+        reduction_min, reduction_max = (0, 12)
+    elif score >= 70:
+        reduction_min, reduction_max = (30, 55)
+    elif score >= 50:
+        reduction_min, reduction_max = (15, 35)
+    elif score >= 30:
+        reduction_min, reduction_max = (5, 20)
+    else:
+        reduction_min, reduction_max = (0, 10)
+
+    recommend = (
+        score >= 45
+        and reduction_max >= 15
+        and (
+            size_bytes > (size_threshold_bytes // 2)
+            or (bpppf is not None and bpppf > (0.07 if efficient else 0.12))
+        )
+    )
+    if efficient and bitrate_bps is not None and bitrate_bps <= skip_efficient_max_bitrate_bps:
+        recommend = False
+
+    return OptimizePotentialAssessment(
+        score=score,
+        level=level,
+        recommend_optimize=recommend,
+        estimated_reduction_min_percent=reduction_min,
+        estimated_reduction_max_percent=reduction_max,
+        reason="; ".join(reasons),
+        video_codec=codec,
+        video_bitrate_bps=bitrate_bps,
+        bits_per_pixel_frame=bpppf,
+    )
 
 
 def should_optimize_output(
