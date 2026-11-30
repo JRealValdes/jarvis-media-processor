@@ -191,6 +191,8 @@ uv run jmp mux path/to/base.mkv path/to/donor_on_base_fine.wav -o out.mkv \
   --donor-language spa --donor-title "Spanish (reconstructed)"
 ```
 
+Default donor codec is **FLAC** (lossless). Prefer keeping that for multi-track MKVs played in VLC: remuxing the donor track to AAC as a *secondary* audio stream has failed in practice (VLC/`faad` selects the track but emits silence / `decoded zero sample`), while the same PCM as FLAC on track 2 plays normally. English 5.1 vs stereo did not matter once the donor was FLAC. A spa-only or spa-default file can still work with AAC; the failure mode is specifically **non-default AAC beside another audio track**. Do not “help” VLC by swapping FLAC→AAC on dual-track delivers.
+
 ### Optimize / compress
 
 Shrink an already-complete multi-track MKV (e.g. a remux that has the languages you want but is too large). Soft subtitles stay selectable — never burned in.
