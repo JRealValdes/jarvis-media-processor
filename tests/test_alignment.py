@@ -16,6 +16,8 @@ from jarvis_media_processor.alignment import (
     estimate_alignment_visual_first,
 )
 from jarvis_media_processor.alignment.estimate import (
+    _duration_compatible,
+    _map_keep_to_segment,
     bridge_missing_base_gaps,
     bridge_surplus_donor_gaps,
     close_donor_continuous_seams,
@@ -978,3 +980,180 @@ def test_detect_filters_bridged_surplus_from_unrelated() -> None:
     assert not any(
         item.start < 110.0 < item.end for item in doc.missing_base_intervals
     )
+
+
+def test_map_keep_rederives_donor_after_base_clamp_head() -> None:
+    """Big Fat Liar shape: keep starts before model-valid donor; clamp must not chipmunk."""
+    speed = 0.959072
+    offset = 1477.666
+    # Keep spans donor content that predicts negative base at the head.
+    seg = _map_keep_to_segment(
+        169.92,
+        4499.52,
+        speed=speed,
+        offset=offset,
+        confidence=0.91,
+        base_duration=5267.47,
+        donor_duration=6519.12,
+    )
+    assert seg is not None
+    assert seg.base_start == pytest.approx(0.0, abs=1e-6)
+    assert seg.donor_start == pytest.approx(offset, abs=0.05)
+    assert _duration_compatible(
+        seg.base_end - seg.base_start,
+        seg.donor_end - seg.donor_start,
+        speed=speed,
+    )
+    # Old bug kept donor_start=169.92 → ratio ~1.37; must stay near speed.
+    ratio = (seg.donor_end - seg.donor_start) / (seg.base_end - seg.base_start)
+    assert ratio == pytest.approx(speed, abs=0.01)
+
+
+def test_map_keep_rederives_donor_after_base_clamp_tail() -> None:
+    """Clamp at base_duration must shrink donor_end, preserving speed ratio."""
+    speed = 0.96
+    offset = -2.0
+    base_duration = 100.0
+    # Raw keep maps past base_duration.
+    d0 = speed * 80.0 + offset  # ~74.8
+    d1 = speed * 150.0 + offset  # would map to base 150 → clamp to 100
+    seg = _map_keep_to_segment(
+        d0,
+        d1,
+        speed=speed,
+        offset=offset,
+        confidence=0.9,
+        base_duration=base_duration,
+        donor_duration=200.0,
+    )
+    assert seg is not None
+    assert seg.base_end == pytest.approx(base_duration, abs=1e-6)
+    assert seg.donor_end == pytest.approx(speed * base_duration + offset, abs=0.05)
+    assert _duration_compatible(
+        seg.base_end - seg.base_start,
+        seg.donor_end - seg.donor_start,
+        speed=speed,
+    )
+
+
+def test_map_keep_no_clamp_is_noop_for_consistent_keep() -> None:
+    """When predicted base is already in-range, donor endpoints match the keep."""
+    speed = 0.96
+    offset = -3.2
+    d0, d1 = 0.0, 180.0
+    seg = _map_keep_to_segment(
+        d0,
+        d1,
+        speed=speed,
+        offset=offset,
+        confidence=0.9,
+        base_duration=600.0,
+        donor_duration=624.0,
+    )
+    assert seg is not None
+    assert seg.donor_start == pytest.approx(d0, abs=1e-6)
+    assert seg.donor_end == pytest.approx(d1, abs=1e-6)
+    assert _duration_compatible(
+        seg.base_end - seg.base_start,
+        seg.donor_end - seg.donor_start,
+        speed=speed,
+    )
+
+
+def test_map_keep_preserves_spiderman_baseline_head_geometry() -> None:
+    """Regression: Spider-Man (2002) v6 head segment must stay duration-compatible.
+
+    Geometry copied from ``.jmp/regression-baseline/spiderman-2002/snapshot.json``
+    (local golden; not shipped to CI as media).
+    """
+    speed = 0.9592695288838752
+    offset = -0.11321097775286572
+    d0, d1 = 0.0, 1538.8799999999997
+    base_duration = 7272.2666875
+    donor_duration = 6974.4
+    seg = _map_keep_to_segment(
+        d0,
+        d1,
+        speed=speed,
+        offset=offset,
+        confidence=0.914,
+        base_duration=base_duration,
+        donor_duration=donor_duration,
+    )
+    assert seg is not None
+    # Negative offset → small leading base silence; donor still starts at 0.
+    assert seg.donor_start == pytest.approx(0.0, abs=1e-4)
+    assert seg.donor_end == pytest.approx(d1, abs=0.05)
+    assert seg.base_start == pytest.approx(0.1180179025227544, abs=0.05)
+    assert _duration_compatible(
+        seg.base_end - seg.base_start,
+        seg.donor_end - seg.donor_start,
+        speed=speed,
+    )
+
+
+def test_map_keep_preserves_pagemaster_baseline_head_geometry() -> None:
+    """Regression: The Pagemaster (1994) v6 head segment must stay duration-compatible.
+
+    Geometry copied from ``.jmp/regression-baseline/pagemaster-1994/snapshot.json``.
+    """
+    speed = 0.9625031978156693
+    offset = -1.3669272056269777
+    d0, d1 = 0.0, 119.38000000000001
+    seg = _map_keep_to_segment(
+        d0,
+        d1,
+        speed=speed,
+        offset=offset,
+        confidence=0.769,
+        base_duration=4528.4053125,
+        donor_duration=4335.08,
+    )
+    assert seg is not None
+    assert seg.donor_start == pytest.approx(0.0, abs=1e-4)
+    assert seg.donor_end == pytest.approx(d1, abs=0.05)
+    assert seg.base_start == pytest.approx(1.4201793913299396, abs=0.05)
+    assert _duration_compatible(
+        seg.base_end - seg.base_start,
+        seg.donor_end - seg.donor_start,
+        speed=speed,
+    )
+
+
+def test_map_keep_preserves_all_spiderman_and_pagemaster_baseline_segments() -> None:
+    """Every golden segment from SM/PM stays invariant under re-derive mapping."""
+    cases = [
+        # Spider-Man (2002) — all snapshot segments
+        (0.0, 1538.88, 0.9592695288838752, -0.11321097775286572, 7272.27, 6974.4),
+        (1538.88, 1573.96, 0.9589017736036933, 0.47679304349389895, 7272.27, 6974.4),
+        (1573.96, 2139.92, 0.9586059030314145, 0.9622902597732264, 7272.27, 6974.4),
+        (2139.92, 2150.92, 0.9588925011154027, 0.3227978683694346, 7272.27, 6974.4),
+        (2150.92, 6024.84, 0.9590673850119266, -0.06943104751280771, 7272.27, 6974.4),
+        (6024.84, 6078.84, 0.9592157478578364, -1.0014538891900884, 7272.27, 6974.4),
+        (6078.84, 6974.4, 0.959660236649549, -3.818786292671575, 7272.27, 6974.4),
+        # Pagemaster (1994)
+        (0.0, 119.38, 0.9625031978156693, -1.3669272056269777, 4528.41, 4335.08),
+        (119.38, 238.76, 0.961209497608341, -1.2046313035305758, 4528.41, 4335.08),
+        (238.76, 477.52, 0.9574543294847611, -0.2671587374565263, 4528.41, 4335.08),
+        (477.52, 489.52, 0.9585628333171928, -0.8203223508397741, 4528.41, 4335.08),
+        (489.52, 4335.096, 0.9591404499395493, -1.1157948373802924, 4528.41, 4335.08),
+    ]
+    for d0, d1, speed, offset, base_dur, donor_dur in cases:
+        seg = _map_keep_to_segment(
+            d0,
+            d1,
+            speed=speed,
+            offset=offset,
+            confidence=0.9,
+            base_duration=base_dur,
+            donor_duration=donor_dur,
+        )
+        assert seg is not None, (d0, d1, speed, offset)
+        # No-op for these geometries: donor endpoints stay on the keep.
+        assert seg.donor_start == pytest.approx(d0, abs=0.05)
+        assert seg.donor_end == pytest.approx(d1, abs=0.05)
+        assert _duration_compatible(
+            seg.base_end - seg.base_start,
+            seg.donor_end - seg.donor_start,
+            speed=speed,
+        )

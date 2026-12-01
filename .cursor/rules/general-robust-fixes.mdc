@@ -1,0 +1,25 @@
+---
+description: Prefer general, transferable fixes over title-specific shortcuts
+alwaysApply: true
+---
+
+# General robust fixes (no shortcuts)
+
+When diagnosing graft / sync / mux issues on a real title, find the **underlying mechanism**, then fix it in a way that applies to other titles.
+
+## Do
+
+- Reproduce with evidence (alignment segments, duration ratios, reports, player logs)
+- Fix the shared code path (align, reconstruct, fine-warp, mux, …) or add a general invariant + tests
+- Prefer solutions that would help the next film with the same class of failure
+
+## Do not
+
+- Hard-code offsets, delays, or special cases for one movie (“this one is 0.8s early → sleep/shift 0.8s”)
+- One-off repair scripts as the only fix without landing the general change in library code
+- Silence symptoms in a single deliverable while leaving the bug for the next graft
+
+## Example
+
+- Bad: Big Fat Liar audio ahead → delay that file’s WAV by 0.85s in a one-off script only
+- Good: measure residual lag vs base track 0 → keep **fine-warp** (dense lag field) as the general post-reconstruct step; fix clamp bugs so `donor ≈ speed * base + offset` holds for every keep segment

@@ -521,9 +521,17 @@ def _map_keep_to_segment(
     offset: float,
     confidence: float,
     base_duration: float | None,
+    donor_duration: float | None = None,
     reliable: bool = True,
 ) -> AlignmentSegment | None:
-    """Map a donor keep-range through ``donor ≈ speed * base + offset``."""
+    """Map a donor keep-range through ``donor ≈ speed * base + offset``.
+
+    When predicted base times are clamped into ``[0, base_duration]``, donor
+    endpoints are **re-derived** from the clamped base window so
+    ``donor_span ≈ speed * base_span``. Keeping the raw keep-range ``d0..d1``
+    after a clamp (old behaviour) produced chipmunk audio when a long keep
+    started before the model-valid donor region (e.g. large positive offset).
+    """
     model_speed = speed if speed > 0 else 1.0
     b0 = (d0 - offset) / max(model_speed, 1e-6)
     b1 = (d1 - offset) / max(model_speed, 1e-6)
@@ -532,11 +540,23 @@ def _map_keep_to_segment(
         b1 = min(max(0.0, b1), base_duration)
     if b1 <= b0 + 1e-3:
         return None
+    # Re-derive donor from the (possibly clamped) base window — same invariant
+    # as ``_full_span_segment`` / ``_map_base_window_to_donor``.
+    mapped_d0 = float(model_speed * b0 + offset)
+    mapped_d1 = float(model_speed * b1 + offset)
+    if donor_duration is not None:
+        mapped_d0 = max(0.0, min(mapped_d0, float(donor_duration)))
+        mapped_d1 = max(0.0, min(mapped_d1, float(donor_duration)))
+    else:
+        mapped_d0 = max(0.0, mapped_d0)
+        mapped_d1 = max(0.0, mapped_d1)
+    if mapped_d1 <= mapped_d0 + 1e-3:
+        return None
     return AlignmentSegment(
         base_start=float(b0),
         base_end=float(b1),
-        donor_start=float(d0),
-        donor_end=float(d1),
+        donor_start=mapped_d0,
+        donor_end=mapped_d1,
         speed=float(model_speed),
         offset_seconds=float(offset),
         confidence=float(confidence),
@@ -1151,6 +1171,7 @@ def _fit_keep_ranges_with_drift_split(
             offset=offset,
             confidence=float(sub.confidence),
             base_duration=base_duration,
+            donor_duration=donor_duration,
             reliable=True,
         )
         if segment is None:
@@ -1225,6 +1246,7 @@ def estimate_alignment_per_donor_chunk(
                 offset=sibling.offset_seconds,
                 confidence=conf,
                 base_duration=base_duration,
+                donor_duration=donor_duration,
                 reliable=conf >= 0.5,
             )
             if segment is not None:
@@ -1246,6 +1268,7 @@ def estimate_alignment_per_donor_chunk(
                 offset=hint.offset_seconds,
                 confidence=conf,
                 base_duration=base_duration,
+                donor_duration=donor_duration,
                 reliable=conf >= 0.5,
             )
             if segment is not None:

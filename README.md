@@ -120,7 +120,7 @@ uv run jmp fine-warp path/to/base.mkv .jmp/job/reconstruct/donor_on_base.wav -w 
 uv run jmp mux path/to/base.mkv .jmp/job/fine-warp/donor_on_base_fine.wav -o out.mkv
 ```
 
-`fine-warp` is optional but recommended when lip-sync is close but not exact after reconstruct. It compares the reconstructed WAV to **base audio track 0**, builds a dense residual lag field from band-limited **onset** envelopes (not dialogue landmark snapping), keeps only high-confidence “pillars”, and interpolates elsewhere. Design notes and failure playbook: [docs/fine-warp.md](docs/fine-warp.md).
+`fine-warp` runs **by default** in `jmp job` / `batch` / `schedule` (disable with `--skip-fine-warp`). It corrects residual lip-sync after reconstruct by comparing the reconstructed WAV to **base audio track 0**, building a dense residual lag field from band-limited **onset** envelopes (not dialogue landmark snapping), keeping high-confidence “pillars”, and interpolating elsewhere. Design notes and failure playbook: [docs/fine-warp.md](docs/fine-warp.md).
 
 ### Standalone jobs
 
@@ -190,6 +190,8 @@ uv run jmp mux path/to/base.mkv path/to/donor_on_base.wav -o out.mkv
 uv run jmp mux path/to/base.mkv path/to/donor_on_base_fine.wav -o out.mkv \
   --donor-language spa --donor-title "Spanish (reconstructed)"
 ```
+
+Default donor codec is **FLAC** (lossless). Prefer keeping that for multi-track MKVs played in VLC: remuxing the donor track to AAC as a *secondary* audio stream has failed in practice (VLC/`faad` selects the track but emits silence / `decoded zero sample`), while the same PCM as FLAC on track 2 plays normally. English 5.1 vs stereo did not matter once the donor was FLAC. A spa-only or spa-default file can still work with AAC; the failure mode is specifically **non-default AAC beside another audio track**. Do not “help” VLC by swapping FLAC→AAC on dual-track delivers.
 
 ### Optimize / compress
 
