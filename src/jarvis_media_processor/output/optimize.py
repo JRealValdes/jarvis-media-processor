@@ -482,20 +482,41 @@ def parse_ffmpeg_speed(value: str) -> float | None:
     return speed if speed > 0 else None
 
 
+def _out_time_seconds_from_ffmpeg_fields(fields: dict[str, str]) -> float | None:
+    """Parse media clock from an FFmpeg ``-progress`` key/value block.
+
+    Preference order (cleanest unit first):
+
+    1. ``out_time_us`` — microseconds (correctly named)
+    2. ``out_time`` — ``HH:MM:SS.micro`` timestamp
+    3. ``out_time_ms`` — **also microseconds** despite the name (FFmpeg legacy);
+       never treat as milliseconds
+    """
+    if "out_time_us" in fields:
+        try:
+            return max(0.0, int(fields["out_time_us"]) / 1_000_000.0)
+        except ValueError:
+            pass
+    if "out_time" in fields:
+        parsed = parse_ffmpeg_timestamp(fields["out_time"])
+        if parsed is not None:
+            return max(0.0, parsed)
+    if "out_time_ms" in fields:
+        # FFmpeg misnames this field: values are microseconds, not milliseconds.
+        try:
+            return max(0.0, int(fields["out_time_ms"]) / 1_000_000.0)
+        except ValueError:
+            pass
+    return None
+
+
 def progress_from_ffmpeg_fields(
     fields: dict[str, str],
     *,
     total_seconds: float | None,
 ) -> OptimizeProgress | None:
     """Build ``OptimizeProgress`` from one FFmpeg ``-progress`` key/value block."""
-    out_time: float | None = None
-    if "out_time_ms" in fields:
-        try:
-            out_time = max(0.0, int(fields["out_time_ms"]) / 1000.0)
-        except ValueError:
-            out_time = None
-    if out_time is None and "out_time" in fields:
-        out_time = parse_ffmpeg_timestamp(fields["out_time"])
+    out_time = _out_time_seconds_from_ffmpeg_fields(fields)
     if out_time is None:
         return None
 

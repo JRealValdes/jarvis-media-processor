@@ -286,10 +286,12 @@ def test_parse_ffmpeg_timestamp_and_speed() -> None:
     assert parse_ffmpeg_speed("N/A") is None
 
 
-def test_progress_from_ffmpeg_fields_computes_percent_and_eta() -> None:
+def test_progress_from_ffmpeg_fields_prefers_out_time_us() -> None:
     progress = progress_from_ffmpeg_fields(
         {
-            "out_time_ms": "30000",
+            "out_time_us": "30000000",
+            "out_time_ms": "999999999",  # ignored when out_time_us is present
+            "out_time": "99:99:99.9",  # ignored when out_time_us is present
             "speed": "2.0x",
         },
         total_seconds=120.0,
@@ -301,6 +303,45 @@ def test_progress_from_ffmpeg_fields_computes_percent_and_eta() -> None:
     line = format_optimize_progress_line(progress)
     assert "25.0%" in line
     assert "ETA" in line
+
+
+def test_progress_from_ffmpeg_fields_uses_out_time_timestamp() -> None:
+    progress = progress_from_ffmpeg_fields(
+        {
+            "out_time": "00:00:30.0",
+            "out_time_ms": "999999999",  # ignored when out_time parses
+            "speed": "1.0x",
+        },
+        total_seconds=120.0,
+    )
+    assert progress is not None
+    assert progress.out_time_seconds == pytest.approx(30.0)
+    assert progress.percent == pytest.approx(25.0)
+
+
+def test_progress_from_ffmpeg_fields_treats_out_time_ms_as_microseconds() -> None:
+    # FFmpeg's out_time_ms is microseconds despite the name (30s → 30_000_000).
+    progress = progress_from_ffmpeg_fields(
+        {
+            "out_time_ms": "30000000",
+            "speed": "2.0x",
+        },
+        total_seconds=120.0,
+    )
+    assert progress is not None
+    assert progress.out_time_seconds == pytest.approx(30.0)
+    assert progress.percent == pytest.approx(25.0)
+    assert progress.eta_seconds == pytest.approx(45.0)
+
+
+def test_progress_from_ffmpeg_fields_rejects_invalid_time_fields() -> None:
+    assert (
+        progress_from_ffmpeg_fields(
+            {"out_time_us": "nope", "out_time": "N/A", "out_time_ms": "x"},
+            total_seconds=60.0,
+        )
+        is None
+    )
 
 
 def test_build_optimize_command_includes_progress_flags() -> None:
