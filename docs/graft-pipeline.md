@@ -139,3 +139,18 @@ See also [docs/fine-warp.md](fine-warp.md).
 Pack both JSON files with `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"` while media still exists. Use opaque slugs only (no real film titles in the repo). Private title↔slug map: `.jmp/regression-anchors.local.json`. After packing, MKVs can be deleted until you need to **re-capture** perception.
 
 Listen-OK enrollment workflow: `.cursor/skills/graft-regression-catalog/SKILL.md`.
+
+## Golden compatibility (default)
+
+Packed anchors are high-trust listen-OK references. Future work should **keep
+them usable** unless a break is strongly justified:
+
+| Change | Preferred approach |
+|--------|--------------------|
+| New envelope / landmark / match fields | Additive schema; old JSON still loads and replays |
+| New matching / walk / estimate logic | Accept existing golden inputs; assert still holds (or tighten with care) |
+| New pipeline step | Separate stage; preserve a boundary where today’s golden-shaped data still exists |
+| Bug vs golden | Fix code; do not delete the anchor |
+| Intentional new “good” behavior | Re-pack after listen-OK; document why in the issue/PR |
+
+Agent rule: `.cursor/rules/graft-golden-compatibility.mdc`.
