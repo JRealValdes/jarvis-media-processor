@@ -28,19 +28,88 @@ def align_command(
         bool,
         typer.Option("--no-video", help="Skip visual matching evidence."),
     ] = False,
+    base_audio_language: Annotated[
+        str | None,
+        typer.Option(
+            "--base-audio-language",
+            help="Base audio language for match analysis (e.g. eng).",
+        ),
+    ] = None,
+    base_audio_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--base-audio-stream",
+            help="Base 0-based audio stream index (overrides language).",
+        ),
+    ] = None,
+    donor_match_language: Annotated[
+        str | None,
+        typer.Option(
+            "--donor-match-language",
+            help="Donor audio language for match analysis (e.g. eng).",
+        ),
+    ] = None,
+    donor_match_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--donor-match-stream",
+            help="Donor 0-based match stream index (overrides language).",
+        ),
+    ] = None,
 ) -> None:
     """Detect escalating temporal alignment between base and donor."""
+    from jarvis_media_processor.media import (
+        AudioStreamSelectError,
+        inspect_media,
+        match_languages_equal,
+        resolve_audio_stream_index,
+    )
+
     settings = get_settings()
     work = workspace or (settings.work_dir / "alignment")
     try:
+        base_info = inspect_media(base, settings=settings)
+        donor_info = inspect_media(donor, settings=settings)
+        base_idx = resolve_audio_stream_index(
+            base_info,
+            language=base_audio_language,
+            stream_index=base_audio_stream,
+        )
+        donor_idx = resolve_audio_stream_index(
+            donor_info,
+            language=donor_match_language,
+            stream_index=donor_match_stream,
+        )
+        same_language = match_languages_equal(base_audio_language, donor_match_language)
+        if (
+            not same_language
+            and (
+                base_audio_stream is not None
+                or donor_match_stream is not None
+                or base_audio_language
+                or donor_match_language
+            )
+            and base_idx is not None
+            and donor_idx is not None
+        ):
+            same_language = match_languages_equal(
+                base_info.audio_streams[base_idx].language,
+                donor_info.audio_streams[donor_idx].language,
+            )
         doc = detect_alignment(
             base,
             donor,
             work,
             settings=settings,
             use_video=not no_video,
+            base_audio_stream_index=base_idx,
+            donor_match_stream_index=donor_idx,
+            same_language_audio=same_language,
         )
     except MediaFileNotFoundError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    except AudioStreamSelectError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
     except FFmpegNotFoundError as exc:

@@ -10,6 +10,11 @@ from jarvis_media_processor.alignment.detect import detect_alignment
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.jobs.models import JobError, JobProgress, JobRecord, JobState, utc_now
 from jarvis_media_processor.jobs.store import JobStore
+from jarvis_media_processor.media.audio_select import (
+    match_languages_equal,
+    resolve_audio_stream_index,
+)
+from jarvis_media_processor.media.errors import AudioStreamSelectError
 from jarvis_media_processor.media.inspect import inspect_media
 from jarvis_media_processor.output.mux import mux_mkv, validate_output_path
 from jarvis_media_processor.output.optimize import (
@@ -97,7 +102,7 @@ def run_graft_pipeline(
 
     try:
         _check_cancel(store, job_id)
-        emit(5.0, "inspect", "Reading base duration")
+        emit(5.0, "inspect", "Reading base duration and audio streams")
         inspection = inspect_media(params.base_path, settings=cfg)
         base_duration = inspection.duration_seconds
         if base_duration is None or base_duration <= 0:
@@ -107,6 +112,55 @@ def run_graft_pipeline(
                 stage="inspect",
             )
         record.notes.append(f"base_duration={base_duration:.3f}s")
+        try:
+            donor_info = inspect_media(params.donor_path, settings=cfg)
+            base_audio_idx = resolve_audio_stream_index(
+                inspection,
+                language=params.base_audio_language,
+                stream_index=params.base_audio_stream,
+            )
+            donor_match_idx = resolve_audio_stream_index(
+                donor_info,
+                language=params.donor_match_language,
+                stream_index=params.donor_match_stream,
+            )
+            donor_graft_idx = resolve_audio_stream_index(
+                donor_info,
+                language=params.donor_audio_language,
+                stream_index=params.donor_audio_stream,
+            )
+        except AudioStreamSelectError as exc:
+            raise JobPipelineError(
+                "audio_stream_select",
+                str(exc),
+                stage="inspect",
+            ) from exc
+        same_language = match_languages_equal(
+            params.base_audio_language,
+            params.donor_match_language,
+        )
+        # When the user picked streams (not languages), still detect shared match lang.
+        if (
+            not same_language
+            and (
+                params.base_audio_stream is not None
+                or params.donor_match_stream is not None
+                or params.base_audio_language
+                or params.donor_match_language
+            )
+            and base_audio_idx is not None
+            and donor_match_idx is not None
+        ):
+            base_lang = inspection.audio_streams[base_audio_idx].language
+            donor_lang = donor_info.audio_streams[donor_match_idx].language
+            same_language = match_languages_equal(base_lang, donor_lang)
+        record.notes.append(
+            "audio_streams: "
+            f"base_match={base_audio_idx!s} "
+            f"donor_match={donor_match_idx!s} "
+            f"donor_graft={donor_graft_idx!s} "
+            f"same_language_audio={same_language}"
+        )
         store.save(record)
 
         _check_cancel(store, job_id)
@@ -119,6 +173,9 @@ def run_graft_pipeline(
             align_dir,
             settings=cfg,
             use_video=params.use_video,
+            base_audio_stream_index=base_audio_idx,
+            donor_match_stream_index=donor_match_idx,
+            same_language_audio=same_language,
         )
         alignment_path = align_dir / "alignment.json"
         alignment_path.write_text(
@@ -137,6 +194,8 @@ def run_graft_pipeline(
             recon_dir,
             base_duration=float(base_duration),
             settings=cfg,
+            audio_stream_index=donor_graft_idx,
+            base_audio_stream_index=base_audio_idx,
         )
         record.artifacts["reconstructed_wav"] = recon.output_wav
         if recon.output_wav.with_name("processing_report.json").is_file():
@@ -148,13 +207,14 @@ def run_graft_pipeline(
         donor_audio = recon.output_wav
         if params.fine_warp:
             _check_cancel(store, job_id)
-            emit(70.0, "fine_warp", "Fine-warping reconstructed audio vs base track 0")
+            emit(70.0, "fine_warp", "Fine-warping reconstructed audio vs base reference")
             fine_dir = work / "fine-warp"
             fine = fine_warp_reconstructed_audio(
                 params.base_path,
                 recon.output_wav,
                 fine_dir,
                 settings=cfg,
+                base_audio_stream_index=base_audio_idx,
             )
             donor_audio = fine.output_wav
             record.artifacts["fine_warped_wav"] = fine.output_wav
@@ -325,6 +385,12 @@ def default_idempotency_key(
     use_video: bool,
     fine_warp: bool,
     optimize_after_mux: bool | None = None,
+    base_audio_language: str | None = None,
+    base_audio_stream: int | None = None,
+    donor_match_language: str | None = None,
+    donor_match_stream: int | None = None,
+    donor_audio_language: str | None = None,
+    donor_audio_stream: int | None = None,
 ) -> str:
     """Stable key for identical graft submissions."""
     opt = "default" if optimize_after_mux is None else str(int(optimize_after_mux))
@@ -335,5 +401,8 @@ def default_idempotency_key(
         f"video={int(use_video)}",
         f"fine={int(fine_warp)}",
         f"optimize={opt}",
+        f"base_a={base_audio_language or ''}:{base_audio_stream!s}",
+        f"donor_match={donor_match_language or ''}:{donor_match_stream!s}",
+        f"donor_graft={donor_audio_language or ''}:{donor_audio_stream!s}",
     ]
     return "|".join(parts)

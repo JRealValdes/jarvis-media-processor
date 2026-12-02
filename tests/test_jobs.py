@@ -99,9 +99,20 @@ def test_default_idempotency_key_stable(tmp_path: Path) -> None:
     k4 = default_idempotency_key(
         a, b, o, use_video=True, fine_warp=True, optimize_after_mux=False
     )
+    k5 = default_idempotency_key(
+        a,
+        b,
+        o,
+        use_video=True,
+        fine_warp=True,
+        base_audio_language="eng",
+        donor_match_language="eng",
+        donor_audio_language="spa",
+    )
     assert k1 == k2
     assert k1 != k3
     assert k1 != k4
+    assert k1 != k5
 
 
 def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,6 +135,7 @@ def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.Monk
 
     inspect = MagicMock()
     inspect.duration_seconds = 10.0
+    inspect.audio_streams = []
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.inspect_media",
         lambda *a, **k: inspect,
@@ -177,6 +189,7 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     inspect = MagicMock()
     inspect.duration_seconds = 12.5
+    inspect.audio_streams = []
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.inspect_media",
         lambda *a, **k: inspect,
@@ -184,9 +197,15 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     alignment = MagicMock()
     alignment.model_dump_json.return_value = "{}"
+    align_kwargs: dict[str, object] = {}
+
+    def fake_align(*_a: object, **kwargs: object) -> object:
+        align_kwargs.update(kwargs)
+        return alignment
+
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.detect_alignment",
-        lambda *a, **k: alignment,
+        fake_align,
     )
 
     recon_wav = tmp_path / "jobs" / record.id / "workspace" / "reconstruct" / "donor_on_base.wav"
@@ -194,9 +213,15 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
     recon_wav.write_bytes(b"wav")
     recon = MagicMock()
     recon.output_wav = recon_wav
+    recon_kwargs: dict[str, object] = {}
+
+    def fake_recon(*_a: object, **kwargs: object) -> object:
+        recon_kwargs.update(kwargs)
+        return recon
+
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.reconstruct_donor_audio",
-        lambda *a, **k: recon,
+        fake_recon,
     )
 
     fine_wav = tmp_path / "jobs" / record.id / "workspace" / "fine-warp" / "donor_on_base_fine.wav"
@@ -206,9 +231,15 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
     fine.output_wav = fine_wav
     fine.plan_json = fine_wav.with_name("fine_warp_plan.json")
     fine.plan_json.write_text("{}", encoding="utf-8")
+    fine_kwargs: dict[str, object] = {}
+
+    def fake_fine(*_a: object, **kwargs: object) -> object:
+        fine_kwargs.update(kwargs)
+        return fine
+
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.fine_warp_reconstructed_audio",
-        lambda *a, **k: fine,
+        fake_fine,
     )
 
     def fake_mux(*_a: object, **_k: object) -> Path:
@@ -226,8 +257,127 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert result.artifacts["fine_warped_wav"] == fine_wav
     assert out.is_file()
     assert any("optimize_decision:" in n for n in result.notes)
+    assert align_kwargs.get("base_audio_stream_index") is None
+    assert align_kwargs.get("donor_match_stream_index") is None
+    assert align_kwargs.get("same_language_audio") is False
+    assert recon_kwargs.get("audio_stream_index") is None
+    assert fine_kwargs.get("base_audio_stream_index") is None
     reloaded = store.load(record.id)
     assert reloaded.state == JobState.SUCCEEDED
+
+
+def test_pipeline_wires_match_vs_graft_audio_streams(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis_media_processor.media.models import FormatInfo, MediaInfo, StreamInfo, StreamKind
+
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            fine_warp=True,
+            base_audio_language="eng",
+            donor_match_language="eng",
+            donor_audio_language="spa",
+            idempotency_key=None,
+        )
+    )
+
+    def _media(path: Path, langs: tuple[str, ...]) -> MediaInfo:
+        audios = [
+            StreamInfo(index=i + 1, kind=StreamKind.AUDIO, language=lang)
+            for i, lang in enumerate(langs)
+        ]
+        return MediaInfo(
+            path=path,
+            format=FormatInfo(duration_seconds=12.5),
+            streams=audios,
+            audio_streams=audios,
+        )
+
+    def fake_inspect(path: Path | str, **_k: object) -> MediaInfo:
+        p = Path(path)
+        if p == base:
+            return _media(p, ("ita", "eng"))
+        return _media(p, ("spa", "eng"))
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.inspect_media",
+        fake_inspect,
+    )
+
+    align_kwargs: dict[str, object] = {}
+    alignment = MagicMock()
+    alignment.model_dump_json.return_value = "{}"
+
+    def fake_align(*_a: object, **kwargs: object) -> object:
+        align_kwargs.update(kwargs)
+        return alignment
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.detect_alignment",
+        fake_align,
+    )
+
+    recon_kwargs: dict[str, object] = {}
+    recon_wav = tmp_path / "jobs" / record.id / "workspace" / "reconstruct" / "donor_on_base.wav"
+    recon_wav.parent.mkdir(parents=True, exist_ok=True)
+    recon_wav.write_bytes(b"wav")
+    recon = MagicMock()
+    recon.output_wav = recon_wav
+
+    def fake_recon(*_a: object, **kwargs: object) -> object:
+        recon_kwargs.update(kwargs)
+        return recon
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.reconstruct_donor_audio",
+        fake_recon,
+    )
+
+    fine_kwargs: dict[str, object] = {}
+    fine_wav = tmp_path / "jobs" / record.id / "workspace" / "fine-warp" / "fine.wav"
+    fine_wav.parent.mkdir(parents=True, exist_ok=True)
+    fine_wav.write_bytes(b"fine")
+    fine = MagicMock()
+    fine.output_wav = fine_wav
+    fine.plan_json = None
+
+    def fake_fine(*_a: object, **kwargs: object) -> object:
+        fine_kwargs.update(kwargs)
+        return fine
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.fine_warp_reconstructed_audio",
+        fake_fine,
+    )
+
+    def fake_mux(*_a: object, **_k: object) -> Path:
+        out.write_bytes(b"mkv")
+        return out
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.mux_mkv",
+        fake_mux,
+    )
+
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    assert align_kwargs["base_audio_stream_index"] == 1
+    assert align_kwargs["donor_match_stream_index"] == 1
+    assert align_kwargs["same_language_audio"] is True
+    assert recon_kwargs["audio_stream_index"] == 0  # spa graft
+    assert recon_kwargs["base_audio_stream_index"] == 1
+    assert fine_kwargs["base_audio_stream_index"] == 1
+    assert any("same_language_audio=True" in n for n in result.notes)
 
 
 def test_pipeline_optimize_after_mux_when_policy_says_so(
@@ -256,6 +406,7 @@ def test_pipeline_optimize_after_mux_when_policy_says_so(
 
     inspect = MagicMock()
     inspect.duration_seconds = 12.5
+    inspect.audio_streams = []
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.inspect_media",
         lambda *a, **k: inspect,

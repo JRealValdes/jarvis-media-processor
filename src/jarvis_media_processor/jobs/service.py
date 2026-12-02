@@ -20,6 +20,12 @@ def submit_and_run(
     optimize_after_mux: bool | None = None,
     donor_language: str = "spa",
     donor_title: str = "Spanish (reconstructed)",
+    base_audio_language: str | None = None,
+    base_audio_stream: int | None = None,
+    donor_match_language: str | None = None,
+    donor_match_stream: int | None = None,
+    donor_audio_language: str | None = None,
+    donor_audio_stream: int | None = None,
     idempotency_key: str | None = None,
     auto_idempotency: bool = True,
     cleanup_workspace_on_success: bool | None = None,
@@ -38,6 +44,12 @@ def submit_and_run(
             use_video=use_video,
             fine_warp=fine_warp,
             optimize_after_mux=optimize_after_mux,
+            base_audio_language=base_audio_language,
+            base_audio_stream=base_audio_stream,
+            donor_match_language=donor_match_language,
+            donor_match_stream=donor_match_stream,
+            donor_audio_language=donor_audio_language,
+            donor_audio_stream=donor_audio_stream,
         )
     params = JobParams(
         base_path=Path(base),
@@ -48,6 +60,12 @@ def submit_and_run(
         optimize_after_mux=optimize_after_mux,
         donor_language=donor_language,
         donor_title=donor_title,
+        base_audio_language=base_audio_language,
+        base_audio_stream=base_audio_stream,
+        donor_match_language=donor_match_language,
+        donor_match_stream=donor_match_stream,
+        donor_audio_language=donor_audio_language,
+        donor_audio_stream=donor_audio_stream,
         idempotency_key=key,
     )
     record = job_store.create(params)

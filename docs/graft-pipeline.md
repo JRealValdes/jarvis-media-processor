@@ -40,8 +40,8 @@ Your sketch was close. The precise split inside **align**, plus reconstruct / fi
 
 | Deliverable | Notes |
 |-------------|--------|
-| Base media | Video + reference audio (track 0) |
-| Donor media | Audio (and usually video for matching) |
+| Base media | Video + reference audio (default first stream; selectable by language/index) |
+| Donor media | Match audio (landmarks) may differ from graft audio (reconstruct); usually also video for matching |
 
 ### 1. Perception (media → analysis artifacts)
 

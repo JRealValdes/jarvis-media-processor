@@ -1351,6 +1351,7 @@ def estimate_alignment_visual_first(
     min_visual_pairs: int = 8,
     visual_min_inlier_ratio: float = 0.55,
     audio_downweight: float = 0.2,
+    same_language_audio: bool = False,
     speed_min: float = 0.85,
     speed_max: float = 1.2,
     speed_tolerance: float = 0.03,
@@ -1367,12 +1368,19 @@ def estimate_alignment_visual_first(
     3. Accept global visual models immediately; also prefer visual piecewise when
        it is at least moderately confident.
     4. Otherwise fall back to fused evidence with **downweighted** audio so dense
-       cross-language landmark noise cannot dominate.
+       cross-language landmark noise cannot dominate — unless
+       ``same_language_audio`` is True (shared match track), in which case audio
+       keeps full weight.
     """
     from jarvis_media_processor.alignment.evidence import downweight_pairs, merge_evidence
     from jarvis_media_processor.alignment.unrelated import complementary_donor_intervals
 
     notes: list[str] = []
+    effective_audio_downweight = 1.0 if same_language_audio else audio_downweight
+    if same_language_audio:
+        notes.append(
+            "Same-language match audio: skipping cross-language audio downweight."
+        )
     if donor_exclude and donor_duration is not None and len(visual_pairs) >= min_visual_pairs:
         exclude_intervals = [
             TimelineInterval(start=a, end=b, timeline="donor", reason="excluded")
@@ -1461,10 +1469,16 @@ def estimate_alignment_visual_first(
             evidence["fusion"] = "visual_only_piecewise"
             visual_doc.evidence = evidence
             return visual_doc
-        notes.append(
-            "Visual-first: visual-only fit was weak; falling back to fused evidence "
-            "with downweighted audio."
-        )
+        if same_language_audio:
+            notes.append(
+                "Visual-first: visual-only fit was weak; falling back to fused "
+                "evidence with full-weight same-language audio."
+            )
+        else:
+            notes.append(
+                "Visual-first: visual-only fit was weak; falling back to fused evidence "
+                "with downweighted audio."
+            )
     else:
         notes.append(
             f"Visual-first: fewer than {min_visual_pairs} visual pairs; "
@@ -1473,7 +1487,7 @@ def estimate_alignment_visual_first(
 
     fused = merge_evidence(
         visual_pairs,
-        downweight_pairs(audio_pairs, audio_downweight),
+        downweight_pairs(audio_pairs, effective_audio_downweight),
     )
     # When visuals exist, keep a tolerance that can absorb frame quantization.
     tolerance = (
@@ -1491,6 +1505,11 @@ def estimate_alignment_visual_first(
     evidence = dict(doc.evidence)
     evidence["visual_pairs"] = len(visual_pairs)
     evidence["audio_pairs"] = len(audio_pairs)
-    evidence["fusion"] = "fused_downweighted_audio"
+    evidence["fusion"] = (
+        "fused_same_language_audio"
+        if same_language_audio
+        else "fused_downweighted_audio"
+    )
+    evidence["same_language_audio"] = same_language_audio
     doc.evidence = evidence
     return doc

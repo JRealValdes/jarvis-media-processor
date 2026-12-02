@@ -66,10 +66,12 @@ def fine_warp_reconstructed_audio(
     *,
     settings: Settings | None = None,
     output_name: str = "donor_on_base_fine.wav",
+    base_audio_stream_index: int | None = None,
 ) -> FineWarpResult:
-    """Fine-warp reconstructed donor audio to better match base track 0.
+    """Fine-warp reconstructed donor audio to better match a base audio track.
 
     Dense onset-envelope lag field with global prior (no zero-gap islands).
+    Defaults to base audio stream 0 when ``base_audio_stream_index`` is None.
     """
     cfg = settings or get_settings()
     base = Path(base_path)
@@ -85,6 +87,7 @@ def fine_warp_reconstructed_audio(
     recon, sample_rate = read_pcm16_wav(inp, mix_to_mono=False)
     channels = 1 if recon.ndim == 1 else int(recon.shape[0])
 
+    ref_index = 0 if base_audio_stream_index is None else base_audio_stream_index
     base_wav = work / "base_track0_fine_warp.wav"
     extract_donor_wav(
         base,
@@ -92,7 +95,7 @@ def fine_warp_reconstructed_audio(
         settings=cfg,
         sample_rate=sample_rate,
         channels=1,
-        audio_stream_index=0,
+        audio_stream_index=ref_index,
     )
     base_samples, base_sr = read_pcm16_wav(base_wav, mix_to_mono=True)
     if base_sr != sample_rate:

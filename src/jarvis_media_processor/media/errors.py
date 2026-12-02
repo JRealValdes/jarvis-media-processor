@@ -26,3 +26,7 @@ class FFprobeError(MediaError):
 
 class MediaFileNotFoundError(MediaError):
     """The requested media path does not exist."""
+
+
+class AudioStreamSelectError(MediaError):
+    """Audio stream could not be resolved by language or index."""

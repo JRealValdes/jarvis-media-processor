@@ -1,6 +1,12 @@
 """Media inspection and FFmpeg/FFprobe helpers."""
 
+from jarvis_media_processor.media.audio_select import (
+    match_languages_equal,
+    normalize_language_tag,
+    resolve_audio_stream_index,
+)
 from jarvis_media_processor.media.errors import (
+    AudioStreamSelectError,
     FFprobeError,
     FFprobeNotFoundError,
     MediaError,
@@ -16,6 +22,7 @@ from jarvis_media_processor.media.models import (
 )
 
 __all__ = [
+    "AudioStreamSelectError",
     "FFprobeError",
     "FFprobeNotFoundError",
     "FormatInfo",
@@ -27,4 +34,7 @@ __all__ = [
     "StreamKind",
     "inspect_media",
     "inspect_media_files",
+    "match_languages_equal",
+    "normalize_language_tag",
+    "resolve_audio_stream_index",
 ]
