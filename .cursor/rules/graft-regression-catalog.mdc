@@ -1,0 +1,27 @@
+---
+description: After user listen-OK on a graft export, propose packing into regression CI
+alwaysApply: true
+---
+
+# Graft regression catalog (listen-OK → fixtures)
+
+When a graft **export** is produced and might be the final good cut, or the user
+says the result is good / listen-OK / “vale” / approved:
+
+1. **Remind** them (briefly) that an explicit OK enrolls the title in the
+   regression catalog (fast `skeleton.json` + slow `walk.json`), without
+   committing media or real titles.
+2. When they confirm OK, **propose** packing (do not pack until they agree on
+   slug if new):
+   - Ensure an align workspace exists with `visual/`, `audio_*`, `activity_sync.json`
+   - Choose next free `anchor-NN` (or refresh an existing slug from
+     `.jmp/regression-anchors.local.json`)
+   - `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"`
+   - Update local map only under `.jmp/` (never commit real titles)
+   - Run fast tests; offer `pytest -m slow` for walk replay
+   - Commit on the feature branch when verified
+
+Never write real movie titles into `tests/`, `docs/`, rules, issue/PR bodies, or
+fixture JSON labels. Chat with the user may use titles; **repo artifacts must not**.
+
+Full procedure: `.cursor/skills/graft-regression-catalog/SKILL.md`.
