@@ -1,0 +1,141 @@
+# Graft pipeline: stages, deliverables, terminology
+
+Canonical map of how a base/donor pair becomes a grafted MKV, and the words
+we use in code, issues, and regression fixtures.
+
+End-to-end CLI shape:
+
+```text
+align → reconstruct → fine-warp → mux → [optimize if oversized]
+```
+
+`jmp job` / `batch` / `schedule` run that chain (fine-warp on by default).
+
+---
+
+## Terminology
+
+| Term | Meaning |
+|------|---------|
+| **base** | Timeline authority: keeps video + already-synced audio (usually English track 0). |
+| **donor** | Source of the audio language/track to graft (e.g. Spanish). |
+| **envelope** | A **1-D time series** of “how much is happening” over time — not a media file. Visual **activity envelope** = per-second (or hop) change energy from frames; audio **energy/onset envelope** = RMS or onset flux from samples. Curve-walk and fine-warp consume envelopes, not raw MKVs. |
+| **landmark** | Sparse event used as an anchor (e.g. acoustic energy peak). Distinct from a dense envelope. |
+| **pHash / frame sample** | Perceptual hash of a sampled video frame at time *t*; used for visual matches and walk frame-confirm. |
+| **match / TimePair** | Hypothesis `base_time ↔ donor_time` (from pHash and/or activity), with a weight. |
+| **surplus (donor)** | Donor span that does not belong on the base timeline (ads, extras) — usually silence after reconstruct. |
+| **missing (base)** | Base span with no usable donor placement (fill/silence policies apply later). |
+| **recipe / alignment segments** | Piecewise map: for each keep, `donor ≈ speed × base + offset` with explicit cut points. |
+| **golden** (Spanish chat: *dorado*) | Frozen expected artifact checked in regression: a known-good **recipe**, walk exclusions, or fixture snapshot. Not the movie file. |
+| **skeleton** | CI fixture without media: `skeleton.json` (matches + exclusions + expected recipe) and/or `walk.json` (envelopes + pHashes + expected walk exclusions). |
+| **perception** | Everything that reads real media (ffmpeg extract, pHash, audio analysis). Local/capture only for title regression. |
+
+---
+
+## Stages and deliverables
+
+Your sketch was close. The precise split inside **align**, plus reconstruct / fine-warp:
+
+### 0. Inputs
+
+| Deliverable | Notes |
+|-------------|--------|
+| Base media | Video + reference audio (track 0) |
+| Donor media | Audio (and usually video for matching) |
+
+### 1. Perception (media → analysis artifacts)
+
+| Side | What we extract | Typical artifacts |
+|------|-----------------|-------------------|
+| Video | Sampled frames, **pHashes**, shot times, **activity envelope** | `visual_match_report.json` (+ frame PNGs locally) |
+| Audio | Wav extract, **landmarks**, **energy envelope** | `*_audio_analysis.json` |
+
+This is the only stage that **requires** the MKV/AVI. Title regression freezes later-stage inputs so CI can skip this.
+
+### 2. Visual evidence + activity sync
+
+| Step | Role | Deliverable |
+|------|------|-------------|
+| Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
+| Activity sync / chunking | Coarse speed/offset from activity envelopes | Pairs + optional `activity_sync.json` |
+
+### 3. Curve-walk (structure on the donor/base)
+
+Walks **visual activity envelopes** (optionally confirmed with pHash frames).
+
+| Detects | Deliverable |
+|---------|-------------|
+| Surplus donor intervals | Unrelated donor spans |
+| Missing base intervals | Missing-base spans |
+| Locks (local speed/offset) | Walk locks / notes |
+
+**Does not** emit the final multi-segment recipe by itself; it tells estimate what to exclude and hints recovery.
+
+Regression: synthetic walk tests always; title walk replay uses frozen `walk.json` (`pytest -m slow`).
+
+### 4. Estimate — coarse recipe (piecewise alignment)
+
+Visual-first fit: matches + activity pairs, **minus** walk exclusions, plus bridges/seams/clamps.
+
+| Deliverable | Notes |
+|-------------|--------|
+| `alignment.json` / `AlignmentDocument` | Strategy, **segments** (the **recipe**), residuals, evidence counts |
+
+Optional **audio-offset refine** inside align: small global/segment nudge from audio envelopes (not the same as fine-warp).
+
+Regression fast path: replay estimate from frozen matches + frozen exclusions → golden segments (`skeleton.json`).
+
+### 5. Reconstruct — apply the recipe to audio
+
+| Deliverable | Notes |
+|-------------|--------|
+| Placement plan | Cuts/speeds from segments (`plan_placements`) |
+| `donor_on_base.wav` | Donor audio laid on the base timeline (silence in gaps) |
+
+Regression: plan from golden segments without rendering WAV. Full render still needs donor audio (or a future WAV fixture).
+
+### 6. Fine-warp — residual lip-sync
+
+Compares reconstructed WAV to **base track 0** via **onset envelopes** (not dialogue landmark snapping). Builds a **dense, slowly varying lag field** `L(t)` (local windows + pillars, interpolated) and remaps with `out[t] = recon[t + L(t)]`.
+
+That is **not** one film-wide delay. As `L(t)` drifts, local regions effectively advance or retard (mild stretch/compress of the timeline), within a small lag radius (default ±1 s). It does **not** re-cut surplus/missing or recompute piecewise `speed` segments — those stay from estimate/reconstruct.
+
+| Deliverable | Notes |
+|-------------|--------|
+| `donor_on_base_fine.wav` | Time-warped reconstruct |
+| `fine_warp_plan.json` | Dense lag knots / pillars |
+
+See also [docs/fine-warp.md](fine-warp.md).
+
+### 7. Mux (+ optional optimize)
+
+| Deliverable | Notes |
+|-------------|--------|
+| Output MKV | Base video/audio + donor track (FLAC default) + soft subs if any |
+| Optimized MKV | Size/profile pass when enabled |
+
+---
+
+## How this maps to “your” five steps
+
+| Your wording | Official stage |
+|--------------|----------------|
+| Video → visual & audio landmarks | **1 Perception** (plus activity envelopes and pHashes — denser than landmarks alone) |
+| Curve-walk surplus/missing | **3 Curve-walk** |
+| Coarse cut/adjust from that | **4 Estimate** (recipe), then **5 Reconstruct** applies it |
+| Fine study by audio landmarks | Light **audio refine** inside align; the big residual pass is **6 Fine-warp** (onset envelopes, not landmark snap) |
+| Fine adjust | **6 Fine-warp** → **7 Mux** |
+
+---
+
+## Regression without media
+
+| Fixture | Stages locked in CI |
+|---------|---------------------|
+| `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan |
+| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`) |
+| Synthetic fixtures / unit tests | Walk mechanics, clamps, bridges, etc. |
+
+Pack both JSON files with `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"` while media still exists. Use opaque slugs only (no real film titles in the repo). Private title↔slug map: `.jmp/regression-anchors.local.json`. After packing, MKVs can be deleted until you need to **re-capture** perception.
+
+Listen-OK enrollment workflow: `.cursor/skills/graft-regression-catalog/SKILL.md`.

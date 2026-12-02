@@ -10,6 +10,11 @@ Product model and sync strategy: see GitHub issue [#16](https://github.com/JReal
 |------|---------|
 | **base** | Media that keeps its video and already-synced audio. Timeline authority. |
 | **donor** | Media that provides the audio track/language to add. |
+| **envelope** | Dense 1-D “how much is happening” series over time (visual activity or audio energy/onset) — not a media file. |
+| **recipe** | Piecewise alignment segments mapping donor onto the base timeline. |
+| **golden** | Frozen expected fixture for regression (known-good recipe or walk exclusions). |
+
+Full stage map and deliverables: [docs/graft-pipeline.md](docs/graft-pipeline.md).
 
 Original inputs are never modified or overwritten.
 
@@ -106,7 +111,7 @@ uv run jmp reconstruct path/to/donor.mkv .jmp/alignment/alignment.json --base-du
 
 ### End-to-end graft pipeline
 
-Typical path from a base/donor pair to a playable MKV:
+Typical path from a base/donor pair to a playable MKV (stages inside `align` and after: [docs/graft-pipeline.md](docs/graft-pipeline.md)):
 
 ```text
 align → reconstruct → fine-warp → mux → [optimize if oversized]
