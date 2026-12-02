@@ -21,5 +21,5 @@ When diagnosing graft / sync / mux issues on a real title, find the **underlying
 
 ## Example
 
-- Bad: Big Fat Liar audio ahead → delay that file’s WAV by 0.85s in a one-off script only
+- Bad: one title’s audio ahead → delay that file’s WAV by 0.85s in a one-off script only
 - Good: measure residual lag vs base track 0 → keep **fine-warp** (dense lag field) as the general post-reconstruct step; fix clamp bugs so `donor ≈ speed * base + offset` holds for every keep segment

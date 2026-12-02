@@ -1,25 +1,35 @@
 ---
-description: Keep regression coverage for known-good grafts (Spider-Man, Pagemaster)
+description: Keep regression coverage for known-good grafts (opaque anchor IDs)
 alwaysApply: true
 ---
 
 # Graft regression anchors
 
-Titles that already graft well are **regression anchors**. Changes to alignment, reconstruct, fine-warp, or mux must not silently break them.
+Titles that graft well are **regression anchors**. Real film titles must **not**
+appear in committed repo text (tests, fixtures, docs, issues). Use opaque slugs
+`anchor-NN`. Private title↔slug map: `.jmp/regression-anchors.local.json` only
+(gitignored under `.jmp/`).
 
-## Canonical anchors
+## Canonical anchors (CI)
 
-| Title | Local baseline (not for GitHub media) | Locked in unit tests |
-|-------|----------------------------------------|----------------------|
-| Spider-Man (2002) | `.jmp/regression-baseline/spiderman-2002/` | Segment geometries in `tests/test_alignment.py` |
-| The Pagemaster (1994) | `.jmp/regression-baseline/pagemaster-1994/` | Same |
+| Slug | CI fixtures (no media) | Locked tests |
+|------|------------------------|--------------|
+| `anchor-01` | `tests/fixtures/regression/anchor-01/` | Align replay, plan, map geometry |
+| `anchor-02` | `tests/fixtures/regression/anchor-02/` | Same |
+| `anchor-03` | `tests/fixtures/regression/anchor-03/` | Same + large-offset clamp head |
+
+Each folder has `skeleton.json` (fast CI) and `walk.json` (slow / `pytest -m slow`).
 
 ## When changing sync / graft code
 
-- Extend or keep tests that assert these baseline segment geometries stay duration-compatible (`donor_span ≈ speed * base_span`) and that re-mapping is a no-op for their near-zero / negative offsets
-- If a change *intentionally* alters good-title behavior, update baselines **and** say why in the commit/issue — do not drop the anchors
-- Prefer adding a failing-title geometry as a new unit case (like Big Fat Liar clamp-at-head) without weakening SM/Pagemaster asserts
+- Keep duration-compatible asserts (`donor_span ≈ speed * base_span`) for golden geometries
+- Prefer `tests/test_regression_skeletons.py` for estimate / bridge / seam changes
+- Prefer `tests/test_regression_curve_walk.py` (`-m slow`) for curve-walk / frame-confirm
+- If behavior intentionally changes, re-pack with `jmp regression pack` and say why — do not drop anchors
+- Add failing geometries as anonymous unit cases without weakening existing anchors
 
-## Local baselines
+## User listen-OK → catalog
 
-`.jmp/regression-baseline/` holds golden alignment/report snapshots for listen-OK cuts. Keep them for local comparison; do not rely on shipping the media blobs to CI.
+See rule `graft-regression-catalog.mdc` and skill `graft-regression-catalog`: after the
+user confirms a listen-OK export, propose packing a new/updated `anchor-NN` into
+fast + slow fixtures.

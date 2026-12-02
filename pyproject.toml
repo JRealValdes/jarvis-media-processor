@@ -46,6 +46,10 @@ package = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "slow: title-length curve-walk / heavy fixtures (skip in fast CI; run with -m slow)",
+]
+addopts = "-m 'not slow'"
 
 [tool.ruff]
 target-version = "py311"

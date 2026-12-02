@@ -1,0 +1,34 @@
+---
+description: Official graft pipeline stages and terminology (envelope, golden, recipe)
+alwaysApply: true
+---
+
+# Graft pipeline terminology
+
+Canonical detail: [docs/graft-pipeline.md](../../docs/graft-pipeline.md).
+
+## Words to use
+
+- **envelope** — 1-D activity/energy/onset series over time (not a media file)
+- **golden** — frozen expected fixture/recipe for regression (Spanish chat may say *dorado*)
+- **recipe** — piecewise alignment segments (`donor ≈ speed × base + offset`)
+- **skeleton** — media-free CI fixture (`skeleton.json` / `walk.json`)
+- **surplus / missing** — unrelated donor spans / uncovered base spans from curve-walk
+- **perception** — ffmpeg/pHash/audio analysis that needs real media
+
+## Pipeline (deliverables between stages)
+
+```text
+0 inputs (base + donor media)
+ → 1 perception (frames/pHash, activity envelope, audio landmarks/envelope)
+ → 2 visual matches + activity sync (TimePairs)
+ → 3 curve-walk (surplus / missing / locks)
+ → 4 estimate (alignment.json recipe; optional light audio refine)
+ → 5 reconstruct (placements → donor_on_base.wav)
+ → 6 fine-warp (onset lag field → donor_on_base_fine.wav)
+ → 7 mux [→ optimize]
+```
+
+Fine-warp uses a **dense lag field** `L(t)` (not a single global delay); local drift ≈ mild stretch/compress. It does **not** re-find ads/gaps, recompute segment speeds, or snap dialogue landmarks 1:1.
+
+When discussing regression: fast CI locks estimate+plan from `skeleton.json`; slow (`pytest -m slow`) locks title curve-walk from `walk.json`.

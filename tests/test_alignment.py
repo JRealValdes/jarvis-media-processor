@@ -983,7 +983,7 @@ def test_detect_filters_bridged_surplus_from_unrelated() -> None:
 
 
 def test_map_keep_rederives_donor_after_base_clamp_head() -> None:
-    """Big Fat Liar shape: keep starts before model-valid donor; clamp must not chipmunk."""
+    """Large positive offset: keep starts before model-valid donor; clamp must not chipmunk."""
     speed = 0.959072
     offset = 1477.666
     # Keep spans donor content that predicts negative base at the head.
@@ -1060,11 +1060,10 @@ def test_map_keep_no_clamp_is_noop_for_consistent_keep() -> None:
     )
 
 
-def test_map_keep_preserves_spiderman_baseline_head_geometry() -> None:
-    """Regression: Spider-Man (2002) v6 head segment must stay duration-compatible.
+def test_map_keep_preserves_anchor_01_baseline_head_geometry() -> None:
+    """Regression: anchor-01 head segment must stay duration-compatible.
 
-    Geometry copied from ``.jmp/regression-baseline/spiderman-2002/snapshot.json``
-    (local golden; not shipped to CI as media).
+    Geometry copied from the local golden snapshot for this anchor (not media).
     """
     speed = 0.9592695288838752
     offset = -0.11321097775286572
@@ -1092,10 +1091,10 @@ def test_map_keep_preserves_spiderman_baseline_head_geometry() -> None:
     )
 
 
-def test_map_keep_preserves_pagemaster_baseline_head_geometry() -> None:
-    """Regression: The Pagemaster (1994) v6 head segment must stay duration-compatible.
+def test_map_keep_preserves_anchor_02_baseline_head_geometry() -> None:
+    """Regression: anchor-02 head segment must stay duration-compatible.
 
-    Geometry copied from ``.jmp/regression-baseline/pagemaster-1994/snapshot.json``.
+    Geometry copied from the local golden snapshot for this anchor (not media).
     """
     speed = 0.9625031978156693
     offset = -1.3669272056269777
@@ -1120,10 +1119,10 @@ def test_map_keep_preserves_pagemaster_baseline_head_geometry() -> None:
     )
 
 
-def test_map_keep_preserves_all_spiderman_and_pagemaster_baseline_segments() -> None:
-    """Every golden segment from SM/PM stays invariant under re-derive mapping."""
+def test_map_keep_preserves_all_anchor_01_and_02_baseline_segments() -> None:
+    """Every golden segment from anchors 01/02 stays invariant under re-derive mapping."""
     cases = [
-        # Spider-Man (2002) — all snapshot segments
+        # anchor-01 — all snapshot segments
         (0.0, 1538.88, 0.9592695288838752, -0.11321097775286572, 7272.27, 6974.4),
         (1538.88, 1573.96, 0.9589017736036933, 0.47679304349389895, 7272.27, 6974.4),
         (1573.96, 2139.92, 0.9586059030314145, 0.9622902597732264, 7272.27, 6974.4),
@@ -1131,7 +1130,7 @@ def test_map_keep_preserves_all_spiderman_and_pagemaster_baseline_segments() -> 
         (2150.92, 6024.84, 0.9590673850119266, -0.06943104751280771, 7272.27, 6974.4),
         (6024.84, 6078.84, 0.9592157478578364, -1.0014538891900884, 7272.27, 6974.4),
         (6078.84, 6974.4, 0.959660236649549, -3.818786292671575, 7272.27, 6974.4),
-        # Pagemaster (1994)
+        # anchor-02
         (0.0, 119.38, 0.9625031978156693, -1.3669272056269777, 4528.41, 4335.08),
         (119.38, 238.76, 0.961209497608341, -1.2046313035305758, 4528.41, 4335.08),
         (238.76, 477.52, 0.9574543294847611, -0.2671587374565263, 4528.41, 4335.08),

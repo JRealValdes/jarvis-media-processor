@@ -1,0 +1,16 @@
+{
+  "anchors": {
+    "anchor-01": {
+      "title": "(set locally — never commit real titles)",
+      "align_workspace": ".jmp/regression-capture/anchor-01"
+    },
+    "anchor-02": {
+      "title": "(set locally — never commit real titles)",
+      "align_workspace": ".jmp/regression-capture/anchor-02"
+    },
+    "anchor-03": {
+      "title": "(set locally — never commit real titles)",
+      "align_workspace": ".jmp/regression-capture/anchor-03"
+    }
+  }
+}
