@@ -1,0 +1,32 @@
+---
+description: Prefer compatibility with packed graft regression goldens
+alwaysApply: true
+---
+
+# Golden-fixture compatibility
+
+Packed `tests/fixtures/regression/anchor-NN/` goldens (`skeleton.json`, `walk.json`)
+are **listen-OK references** (treat as 10/10 for those titles). Default: **do not
+break them**.
+
+## Prefer
+
+1. **Evolve formats additively** — new envelope/landmark/match fields optional;
+   old fixtures must still load and replay.
+2. **Keep stage contracts** — estimate still consumes TimePairs + walk
+   exclusions; walk still consumes activity envelopes (+ pHash confirm). New
+   algorithms may improve results but should accept today’s golden inputs.
+3. **New pipeline steps as separate stages** — insert beside the chain; at a
+   clear boundary, data equivalent to today’s goldens must still be producible
+   or consumable so anchors remain valid references.
+4. **Fix bugs without discarding goldens** — if code regresses vs golden, fix
+   the code. Only re-pack when the *intended* good behavior changes.
+
+## Breaking change (rare)
+
+Requires explicit justification in the issue/PR: why compatibility is
+impossible, which anchors re-pack, and that listen-OK was re-validated.
+Do not silently drop or weaken anchors.
+
+Details: [docs/graft-pipeline.md](../../docs/graft-pipeline.md) § Golden compatibility.
+See also `graft-regression-anchors.mdc` and skill `graft-regression-catalog`.
