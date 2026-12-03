@@ -23,13 +23,12 @@ logger = logging.getLogger(__name__)
 
 def _wav_to_channels(samples: np.ndarray, channels: int) -> np.ndarray:
     if samples.ndim == 1:
-        mono = samples.astype(np.float64)
+        mono = samples.astype(np.float32, copy=False)
         if channels == 1:
             return mono
         return np.stack([mono] * channels, axis=0)
-    # Multi-channel interleaved was averaged in read_pcm16_wav currently.
-    # read returns mono always today — keep shape handling future-proof.
-    return samples
+    # Prefer float32 for title-length stereo buffers.
+    return np.asarray(samples, dtype=np.float32)
 
 
 def reconstruct_donor_audio(

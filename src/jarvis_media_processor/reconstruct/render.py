@@ -12,49 +12,59 @@ from jarvis_media_processor.reconstruct.models import Placement
 _STRETCH_BLOCK = 1_000_000
 
 
+def _working_dtype(samples: NDArray[np.floating]) -> np.dtype:
+    """Prefer float32 for title-length buffers; keep float32 if already set."""
+    if samples.dtype == np.float32:
+        return np.dtype(np.float32)
+    return np.dtype(np.float32)
+
+
 def _slice_samples(
     samples: NDArray[np.floating],
     sample_rate: int,
     start: float,
     end: float,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
+    dtype = _working_dtype(samples)
     start_i = max(0, int(round(start * sample_rate)))
     end_i = min(samples.shape[-1], int(round(end * sample_rate)))
     if end_i <= start_i:
-        return np.zeros(0, dtype=np.float64)
+        return np.zeros(0, dtype=dtype)
     if samples.ndim == 1:
-        return np.asarray(samples[start_i:end_i], dtype=np.float64)
-    return np.asarray(samples[:, start_i:end_i], dtype=np.float64)
+        return np.asarray(samples[start_i:end_i], dtype=dtype)
+    return np.asarray(samples[:, start_i:end_i], dtype=dtype)
 
 
-def _ensure_2d(samples: NDArray[np.floating]) -> NDArray[np.float64]:
-    arr = np.asarray(samples, dtype=np.float64)
+def _ensure_2d(samples: NDArray[np.floating]) -> NDArray[np.floating]:
+    dtype = _working_dtype(samples)
+    arr = np.asarray(samples, dtype=dtype)
     if arr.ndim == 1:
         return arr[np.newaxis, :]
     return arr
 
 
 def _time_stretch(
-    chunk: NDArray[np.float64],
+    chunk: NDArray[np.floating],
     *,
     source_duration: float,
     target_duration: float,
     sample_rate: int,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Stretch/compress audio to ``target_duration`` via linear resampling.
 
     Mild speed changes (e.g. 0.96×) sound fine for reconstruction; avoids the
     memory spike of an FFT resample on hour-scale placements.
     """
     _ = source_duration  # duration implied by chunk length / sample_rate
+    dtype = _working_dtype(chunk)
     target_n = max(1, int(round(target_duration * sample_rate)))
     channels = int(chunk.shape[0])
     source_n = int(chunk.shape[-1])
     if source_n == 0:
-        return np.zeros((channels, target_n), dtype=np.float64)
+        return np.zeros((channels, target_n), dtype=dtype)
     if source_n == target_n:
-        return chunk
-    out = np.empty((channels, target_n), dtype=np.float64)
+        return np.asarray(chunk, dtype=dtype)
+    out = np.empty((channels, target_n), dtype=dtype)
     # pos = index in source for each output sample (linear map).
     scale = float(source_n) / float(target_n)
     for start in range(0, target_n, _STRETCH_BLOCK):
@@ -63,24 +73,24 @@ def _time_stretch(
         np.clip(pos, 0.0, float(source_n - 1), out=pos)
         i0 = np.floor(pos).astype(np.int64)
         i1 = np.minimum(i0 + 1, source_n - 1)
-        frac = pos - i0.astype(np.float64)
+        frac = (pos - i0.astype(np.float64)).astype(dtype, copy=False)
         for c in range(channels):
-            out[c, start:end] = chunk[c, i0] * (1.0 - frac) + chunk[c, i1] * frac
+            out[c, start:end] = chunk[c, i0] * (1 - frac) + chunk[c, i1] * frac
     return out
 
 
 def _apply_edges(
-    chunk: NDArray[np.float64],
+    chunk: NDArray[np.floating],
     *,
     fade_samples: int,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     if fade_samples <= 0 or chunk.shape[-1] == 0:
         return chunk
     fade = min(fade_samples, chunk.shape[-1] // 2)
     if fade <= 0:
         return chunk
     out = chunk.copy()
-    ramp = np.linspace(0.0, 1.0, fade, dtype=np.float64)
+    ramp = np.linspace(0.0, 1.0, fade, dtype=out.dtype)
     out[:, :fade] *= ramp
     out[:, -fade:] *= ramp[::-1]
     return out
@@ -146,7 +156,7 @@ def fill_missing_base_audio(
     *,
     min_seconds: float = 3.0,
     crossfade_seconds: float = 0.01,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Copy base track audio into long missing-base gaps on the canvas.
 
     Used when the donor lacks scenes that exist on the base timeline (deleted /
