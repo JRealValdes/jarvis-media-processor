@@ -27,10 +27,10 @@ def sampled_frames_from_dir(
     role: str,
     fps: float = 1.0,
 ) -> list[SampledFrame]:
-    """Load ``frame_*.png`` (or any images) as ``SampledFrame`` with pHashes."""
-    paths = sorted(directory.glob("frame_*.png"))
+    """Load ``frame_*.{jpg,png}`` (or any images) as ``SampledFrame`` with pHashes."""
+    paths = sorted(directory.glob("frame_*.jpg")) + sorted(directory.glob("frame_*.png"))
     if not paths:
-        paths = sorted(directory.glob("*.png"))
+        paths = sorted(directory.glob("*.jpg")) + sorted(directory.glob("*.png"))
     frames: list[SampledFrame] = []
     for index, path in enumerate(paths):
         with Image.open(path) as img:

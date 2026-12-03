@@ -33,10 +33,16 @@ def test_build_frame_extract_command() -> None:
     cmd = build_frame_extract_command(
         "ffmpeg",
         Path("base.mkv"),
-        Path("out/frame_%04d.png"),
+        Path("out/frame_%04d.jpg"),
         fps=0.5,
+        max_edge=640,
+        image_format="jpg",
+        jpeg_quality=3,
     )
-    assert "fps=0.5" in cmd
+    assert any("fps=0.5" in part for part in cmd)
+    assert any("scale=640:640:force_original_aspect_ratio=decrease" in part for part in cmd)
+    assert "-q:v" in cmd
+    assert "3" in cmd
     assert "base.mkv" in cmd
 
 
