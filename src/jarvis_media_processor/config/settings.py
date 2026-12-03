@@ -293,6 +293,22 @@ class Settings(BaseSettings):
         default=6000.0,
         description="Low-pass corner before onset envelope.",
     )
+    fine_warp_match_rms_to_base: bool = Field(
+        default=True,
+        description=(
+            "After fine-warp, apply one scalar gain so grafted RMS matches "
+            "the base reference track (average level only)."
+        ),
+    )
+    fine_warp_polish_max_lag_seconds: float = Field(
+        default=0.25,
+        ge=0.0,
+        description=(
+            "Second fine-warp pass search radius on the already-warped audio "
+            "(0 disables). Trims tenths-of-a-second residual after the coarse "
+            "±max_lag pass; keep this a narrow polish band."
+        ),
+    )
 
     # Optimize / compress oversized multi-track MKVs
     optimize_archive_crf: int = Field(

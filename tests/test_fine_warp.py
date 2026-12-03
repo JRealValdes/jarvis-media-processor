@@ -10,7 +10,9 @@ from jarvis_media_processor.reconstruct.fine_warp import (
     estimate_local_lag,
     interpolate_from_pillars,
     lag_curve_from_dense,
+    match_rms_gain,
     plan_and_apply_fine_warp,
+    reject_outlier_pillars,
     select_lag_pillars,
 )
 
@@ -146,3 +148,86 @@ def test_plan_and_apply_reduces_large_residual_lag() -> None:
     err_after = [abs(_peak_near(np.asarray(warped), t) - t) for t in times]
     assert float(np.mean(err_after)) < float(np.mean(err_before)) * 0.5
     assert float(np.mean(err_after)) < 0.08
+
+
+def test_match_rms_gain_scales_to_reference() -> None:
+    ref = np.ones(1000, dtype=np.float64) * 0.2
+    quiet = np.ones(1000, dtype=np.float64) * 0.1
+    out, gain = match_rms_gain(quiet, ref, active_threshold=0.0)
+    assert abs(gain - 2.0) < 1e-6
+    assert abs(float(np.sqrt(np.mean(np.square(out)))) - 0.2) < 1e-6
+
+
+def test_match_rms_prefers_active_regions() -> None:
+    # Mostly silence + a loud burst on the reference; source burst quieter.
+    ref = np.zeros(2000, dtype=np.float64)
+    src = np.zeros(2000, dtype=np.float64)
+    ref[800:1200] = 0.4
+    src[800:1200] = 0.2
+    _out, gain = match_rms_gain(src, ref, active_threshold=0.05)
+    assert abs(gain - 2.0) < 0.05
+
+
+def test_polish_pass_trims_small_residual_after_coarse() -> None:
+    """Coarse ±max_lag then narrow polish should tighten shared attacks."""
+    sr = 8_000
+    times = [5.0, 7.0, 9.0, 11.0, 13.0]
+    base = _bursts(sr, times, duration=18.0)
+    # Residual slightly larger than polish band alone would cover if uncorrected,
+    # but within coarse+polish reach.
+    recon = _shifted(base, sr, 0.55)
+
+    def _peak_err(signal: np.ndarray) -> float:
+        errs = []
+        for t in times:
+            lo = max(0, int((t - 0.4) * sr))
+            hi = min(signal.size, int((t + 0.4) * sr))
+            seg = np.abs(np.asarray(signal[lo:hi], dtype=np.float64))
+            if float(seg.sum()) < 1e-9:
+                errs.append(0.4)
+                continue
+            peak_t = (lo + int(np.argmax(seg))) / sr
+            errs.append(abs(peak_t - t))
+        return float(np.mean(errs))
+
+    warped_coarse, _ = plan_and_apply_fine_warp(
+        base,
+        recon,
+        sr,
+        max_lag_seconds=0.8,
+        window_seconds=3.0,
+        step_seconds=1.0,
+        context_window_seconds=5.0,
+        polish_max_lag_seconds=0.0,
+    )
+    warped_polish, plan = plan_and_apply_fine_warp(
+        base,
+        recon,
+        sr,
+        max_lag_seconds=0.8,
+        window_seconds=3.0,
+        step_seconds=1.0,
+        context_window_seconds=5.0,
+        polish_max_lag_seconds=0.25,
+    )
+    assert any("Polish pass" in n for n in plan.skipped_notes)
+    err_coarse = _peak_err(np.asarray(warped_coarse))
+    err_polish = _peak_err(np.asarray(warped_polish))
+    assert err_polish <= err_coarse + 0.02
+    assert err_polish < 0.08
+
+
+def test_reject_outlier_pillars_keeps_majority_lag() -> None:
+    lags = np.asarray([-0.95, -0.96, -0.94, -0.97, 0.40, -0.93], dtype=np.float64)
+    pillars = np.asarray([True, True, True, True, True, True], dtype=bool)
+    kept = reject_outlier_pillars(lags, pillars, max_deviation_seconds=0.45)
+    assert bool(kept[0]) and bool(kept[3]) and bool(kept[5])
+    assert not bool(kept[4])
+    field = interpolate_from_pillars(
+        np.arange(lags.size, dtype=np.float64),
+        lags,
+        kept,
+        fallback_lag=0.0,
+    )
+    # Late sample must not be dragged toward the +0.40 outlier.
+    assert float(field[-1]) < -0.5

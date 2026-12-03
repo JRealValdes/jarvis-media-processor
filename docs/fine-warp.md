@@ -20,16 +20,18 @@ Artifacts under the workspace:
 | File | Role |
 |------|------|
 | `base_track0_fine_warp.wav` | Base track 0 extract (reference) |
-| `donor_on_base_fine.wav` | Warped reconstructed audio |
+| `donor_on_base_fine.wav` | Warped reconstructed audio (optional RMS match to base) |
 | `fine_warp_plan.json` | Dense lag knots + notes (debug) |
 
 ## How it works (mental model)
 
 1. **Comparable envelopes** — loudness-normalize both tracks, band-pass (~300–6000 Hz), then onset/flux energy. Shared FX and attacks correlate better than cross-language dialogue RMS.
 2. **Dense local lag search** — every few seconds, find best lag within ±`JMP_FINE_WARP_MAX_LAG_SECONDS` (default 1 s) via envelope correlation; score margin vs lag=0 and a wider context window.
-3. **Pillars** — keep only steps with enough confidence **and** absolute correlation (reject thin “best of a flat neighborhood” peaks).
-4. **Interpolate** — low-confidence steps inherit adjacent pillars. They must **not** snap to a film-wide prior (a global prior can push the wrong direction).
-5. **Apply** — continuous `L(t)` on the reconstructed WAV; mux as usual.
+3. **Pillars** — keep only steps with enough confidence **and** absolute correlation (reject thin “best of a flat neighborhood” peaks). Pillars that disagree strongly with the robust median lag are dropped so mid/late film does not wash a coherent residual toward zero.
+4. **Interpolate** — low-confidence steps inherit adjacent pillars. They must **not** snap to a film-wide prior of mixed signs (that can push the wrong direction).
+5. **Apply** — continuous `L(t)` on the reconstructed WAV.
+6. **Polish pass (optional, default ±0.25 s)** — re-estimate a **narrow** residual field on the warped audio and apply again (coarse→fine). Trims tenths-of-a-second leftovers without reopening a ±1 s search.
+7. **RMS match (optional, default on)** — one scalar gain so grafted **active-region** RMS ≈ base (silence-gated); does not change timing.
 
 Design lessons (general, not title-specific): do not snap dialogue landmarks 1:1; do not leave accept/reject islands that fall back to `L=0` next to corrected regions; do not fall back to a single global lag for the whole runtime.
 
@@ -47,6 +49,8 @@ See `Settings` in `jarvis_media_processor.config.settings`. Important ones:
 | `MIN_PILLAR_SCORE` | `0.4` | Min absolute correlation to be a pillar |
 | `SMOOTH_SECONDS` | `20.0` | Smooth among pillars only |
 | `BAND_LOW_HZ` / `BAND_HIGH_HZ` | `300` / `6000` | Band before onset envelope |
+| `POLISH_MAX_LAG_SECONDS` | `0.25` | Second-pass residual band (`0` disables) |
+| `MATCH_RMS_TO_BASE` | `true` | One scalar gain vs base active-region RMS |
 
 ## When another title goes wrong
 

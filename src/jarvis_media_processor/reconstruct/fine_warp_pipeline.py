@@ -15,6 +15,7 @@ from jarvis_media_processor.reconstruct.extract import extract_donor_wav
 from jarvis_media_processor.reconstruct.fine_warp import (
     FineWarpPlan,
     LagKnot,
+    match_rms_gain,
     plan_and_apply_fine_warp,
 )
 
@@ -117,7 +118,15 @@ def fine_warp_reconstructed_audio(
         min_pillar_score=cfg.fine_warp_min_pillar_score,
         band_low_hz=cfg.fine_warp_band_low_hz,
         band_high_hz=cfg.fine_warp_band_high_hz,
+        polish_max_lag_seconds=cfg.fine_warp_polish_max_lag_seconds,
     )
+
+    rms_gain = 1.0
+    if cfg.fine_warp_match_rms_to_base:
+        warped, rms_gain = match_rms_gain(warped, base_samples)
+        plan.skipped_notes.append(
+            f"Matched grafted RMS to base (gain={rms_gain:.3f})."
+        )
 
     out_wav = work / output_name
     write_pcm16_wav(out_wav, warped, sample_rate=sample_rate)
@@ -128,8 +137,9 @@ def fine_warp_reconstructed_audio(
     notes = [
         f"knots={len(plan.knots)}",
         f"global_lag={plan.global_lag_seconds:+.3f}s",
-        *plan.skipped_notes[:20],
+        f"rms_gain={rms_gain:.3f}",
     ]
+    notes.extend(list(plan.skipped_notes[:20]))
     logger.info(
         "Fine-warp: %d dense knots (global %+0.3fs) → %s",
         len(plan.knots),

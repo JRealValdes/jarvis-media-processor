@@ -55,6 +55,73 @@ def loudness_normalize(samples: NDArray[np.floating], *, eps: float = 1e-8) -> N
     return mono * (0.1 / rms)
 
 
+def match_rms_gain(
+    samples: NDArray[np.floating],
+    reference: NDArray[np.floating],
+    *,
+    eps: float = 1e-8,
+    max_gain: float = 4.0,
+    active_threshold: float = 0.02,
+) -> tuple[NDArray[np.floating], float]:
+    """Apply one scalar gain so ``samples`` RMS ≈ ``reference`` RMS (mono).
+
+    Prefers **active-region** RMS (``|x| > active_threshold``) so silence /
+    sparse dialogue does not leave the graft quieter than the base where it
+    matters. Falls back to full-file RMS if either side has too little activity.
+    Multi-channel ``samples`` keep channel layout; gain is from mono mixes.
+    Gain is clipped to ``[1/max_gain, max_gain]``.
+    """
+    ref_mono = _to_mono(reference)
+    src = np.asarray(samples)
+    src_mono = _to_mono(src)
+
+    def _rms(mono: NDArray[np.floating]) -> float:
+        if mono.size == 0:
+            return 0.0
+        thr = float(active_threshold)
+        if thr > 0:
+            active = np.asarray(mono, dtype=np.float64)[np.abs(mono) > thr]
+            if active.size >= max(32, int(0.01 * mono.size)):
+                return float(np.sqrt(np.mean(np.square(active))))
+        return float(np.sqrt(np.mean(np.square(mono))))
+
+    ref_rms = _rms(ref_mono)
+    src_rms = _rms(src_mono)
+    if ref_rms < eps or src_rms < eps:
+        return np.asarray(samples), 1.0
+    gain = ref_rms / src_rms
+    lo = 1.0 / float(max_gain)
+    hi = float(max_gain)
+    gain = float(min(max(gain, lo), hi))
+    return np.asarray(src, dtype=np.float64) * gain, gain
+
+
+def reject_outlier_pillars(
+    lags: NDArray[np.floating],
+    pillars: NDArray[np.bool_],
+    *,
+    max_deviation_seconds: float = 0.45,
+) -> NDArray[np.bool_]:
+    """Drop pillars that disagree with the robust median lag.
+
+    When early high-confidence locks agree on a large residual (often near the
+    search edge), sparse opposite-sign locks later in the film must not pull
+    the interpolated field toward zero — that under-corrects and sounds like
+    progressive early drift.
+    """
+    mask = np.asarray(pillars, dtype=bool).copy()
+    vals = np.asarray(lags, dtype=np.float64)
+    if int(np.count_nonzero(mask)) < 3:
+        return mask
+    med = float(np.median(vals[mask]))
+    keep = np.abs(vals - med) <= float(max_deviation_seconds)
+    # Always keep the median-side majority; never wipe all pillars.
+    trimmed = mask & keep
+    if int(np.count_nonzero(trimmed)) >= max(2, int(0.25 * np.count_nonzero(mask))):
+        return trimmed
+    return mask
+
+
 def bandpass_filter(
     samples: NDArray[np.floating],
     sample_rate: int,
@@ -358,7 +425,10 @@ def estimate_dense_lag_field(
         confidence_tau=confidence_tau,
         min_pillar_score=min_pillar_score,
     )
+    n_before = int(np.count_nonzero(pillars))
+    pillars = reject_outlier_pillars(raw_lags, pillars)
     n_pillars = int(np.count_nonzero(pillars))
+    n_rejected = n_before - n_pillars
     if n_pillars:
         global_lag = float(np.median(raw_lags[pillars]))
     else:
@@ -366,6 +436,11 @@ def estimate_dense_lag_field(
     notes.append(
         f"Lag pillars={n_pillars}/{centers.size}; median pillar lag={global_lag:+.3f}s."
     )
+    if n_rejected:
+        notes.append(
+            f"Rejected {n_rejected} outlier pillar(s) disagreeing with median lag "
+            f"(keeps residual correction from washing out mid/late film)."
+        )
 
     # Light pull of pillar lags toward median (stability), then short smooth on pillars.
     pillar_lags = raw_lags.copy()
@@ -563,8 +638,15 @@ def plan_and_apply_fine_warp(
     min_pillar_score: float = 0.4,
     band_low_hz: float = 300.0,
     band_high_hz: float = 6000.0,
+    polish_max_lag_seconds: float = 0.25,
 ) -> tuple[NDArray[np.floating], FineWarpPlan]:
-    """Build a dense onset-based lag field and apply it to reconstructed audio."""
+    """Build a dense onset-based lag field and apply it to reconstructed audio.
+
+    Optional second **polish** pass (``polish_max_lag_seconds`` > 0) re-estimates
+    a narrow residual field on the warped audio. This trims tenths-of-a-second
+    leftovers after the coarse ±``max_lag_seconds`` pass without reopening a
+    wide search (generic coarse→fine; not title-specific).
+    """
     recon_arr = np.asarray(recon_samples, dtype=np.float64)
     base_mono = _to_mono(base_samples)
     n = min(
@@ -592,4 +674,30 @@ def plan_and_apply_fine_warp(
         band_high_hz=band_high_hz,
     )
     warped = apply_lag_curve(recon_work, sample_rate, curve)
+
+    polish = float(polish_max_lag_seconds)
+    if polish > 1e-6:
+        # Narrow residual polish: denser steps, shorter windows, same envelopes.
+        polish_curve, polish_plan = plan_lag_field(
+            base_mono[:n],
+            warped,
+            sample_rate,
+            max_lag_seconds=polish,
+            window_seconds=min(2.0, float(window_seconds)),
+            step_seconds=min(1.0, float(step_seconds)),
+            context_window_seconds=min(4.0, float(context_window_seconds)),
+            prior_weight=prior_weight,
+            smooth_seconds=min(8.0, float(smooth_seconds)),
+            confidence_tau=confidence_tau,
+            min_pillar_score=max(0.25, float(min_pillar_score) * 0.7),
+            band_low_hz=band_low_hz,
+            band_high_hz=band_high_hz,
+        )
+        warped = apply_lag_curve(warped, sample_rate, polish_curve)
+        plan.skipped_notes.append(
+            f"Polish pass ±{polish:.2f}s: "
+            + "; ".join(polish_plan.skipped_notes[:2])
+            + f"; polish median={polish_plan.global_lag_seconds:+.3f}s."
+        )
+
     return warped, plan
