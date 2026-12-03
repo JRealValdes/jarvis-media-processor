@@ -90,6 +90,8 @@ Sample frames and match base↔donor via perceptual hashes:
 uv run jmp match-visual path/to/base.mkv path/to/donor.mkv -w .jmp/visual-match
 ```
 
+Frames are sampled at `JMP_VIDEO_SAMPLE_FPS` and **downscaled at extract** (`JMP_VIDEO_EXTRACT_MAX_EDGE`, default 640; JPEG by default) so 4K sources do not write cinema-resolution PNGs. Complete extracts are cached under the workspace for align retries.
+
 Notes: [docs/visual-matching.md](docs/visual-matching.md).
 
 ### Alignment

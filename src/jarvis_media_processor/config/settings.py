@@ -113,6 +113,25 @@ class Settings(BaseSettings):
         default=1.0,
         description="Frames per second to sample for visual matching.",
     )
+    video_extract_max_edge: int = Field(
+        default=640,
+        ge=64,
+        description=(
+            "Max frame width/height written by FFmpeg before pHash "
+            "(downscale at extract; leave headroom above video_normalize_size "
+            "for letterbox crop)."
+        ),
+    )
+    video_extract_image_format: str = Field(
+        default="jpg",
+        description="On-disk sample format: jpg (default, smaller) or png.",
+    )
+    video_extract_jpeg_quality: int = Field(
+        default=3,
+        ge=1,
+        le=31,
+        description="FFmpeg -q:v for JPEG sample frames (lower is higher quality).",
+    )
     video_phash_size: int = Field(default=8, description="Perceptual hash size.")
     video_normalize_size: int = Field(
         default=256,
