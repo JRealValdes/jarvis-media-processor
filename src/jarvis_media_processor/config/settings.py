@@ -251,13 +251,8 @@ class Settings(BaseSettings):
 
     # Post-reconstruct dense lag field (base track 0 vs reconstructed WAV)
     fine_warp_max_lag_seconds: float = Field(
-        default=0.45,
-        description=(
-            "Maximum |lag| for fine-warp polish after reconstruct. "
-            "Keep this a residual band (tenths of a second); larger errors "
-            "belong to align/reconstruct, and wide searches create "
-            "cross-language false locks."
-        ),
+        default=1.0,
+        description="Maximum |lag| searched per window (residual after reconstruct).",
     )
     fine_warp_window_seconds: float = Field(
         default=4.0,
@@ -290,38 +285,6 @@ class Settings(BaseSettings):
             "(rejects weak cross-language false peaks)."
         ),
     )
-    fine_warp_max_interp_gap_seconds: float = Field(
-        default=120.0,
-        description=(
-            "Max seconds between clear shared-onset landmarks that may bridge "
-            "by interpolation when no structural break lies between them."
-        ),
-    )
-    fine_warp_extrapolate_seconds: float = Field(
-        default=45.0,
-        description=(
-            "Inertia hold beyond the first/last landmark (and at large gaps) "
-            "before falling back toward identity."
-        ),
-    )
-    fine_warp_landmark_min_prominence: float = Field(
-        default=0.35,
-        ge=0.05,
-        le=1.0,
-        description=(
-            "Minimum onset prominence ratio (vs peak) for a clear shared "
-            "landmark pillar (explosions / isolated hits), not dialogue snaps."
-        ),
-    )
-    fine_warp_onset_peak_weight: float = Field(
-        default=0.45,
-        ge=0.0,
-        le=1.0,
-        description=(
-            "Legacy knob retained for compatibility; lag pillars are sourced "
-            "from clear shared onset landmarks."
-        ),
-    )
     fine_warp_band_low_hz: float = Field(
         default=300.0,
         description="High-pass corner before onset envelope (reduce dialogue body).",
@@ -329,6 +292,22 @@ class Settings(BaseSettings):
     fine_warp_band_high_hz: float = Field(
         default=6000.0,
         description="Low-pass corner before onset envelope.",
+    )
+    fine_warp_match_rms_to_base: bool = Field(
+        default=True,
+        description=(
+            "After fine-warp, apply one scalar gain so grafted RMS matches "
+            "the base reference track (average level only)."
+        ),
+    )
+    fine_warp_polish_max_lag_seconds: float = Field(
+        default=0.25,
+        ge=0.0,
+        description=(
+            "Second fine-warp pass search radius on the already-warped audio "
+            "(0 disables). Trims tenths-of-a-second residual after the coarse "
+            "±max_lag pass; keep this a narrow polish band."
+        ),
     )
 
     # Optimize / compress oversized multi-track MKVs

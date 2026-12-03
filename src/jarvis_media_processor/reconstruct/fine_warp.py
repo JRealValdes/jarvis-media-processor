@@ -1,9 +1,9 @@
 """Dense residual lag field: reconstructed donor vs base track 0.
 
 Builds a slowly varying lag ``L(t)`` from band-limited onset envelopes so
-cross-language dialogue energy does not dominate. High-confidence steps become
-pillars; elsewhere the field interpolates nearby pillars (bounded gap) rather
-than a film-wide prior or hard zero islands next to corrected regions.
+cross-language dialogue energy does not dominate. Every analysis step gets a
+lag + confidence; low-confidence regions fall back to a robust global prior
+instead of snapping to zero (which caused corrected/uncorrected islands).
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.signal import butter, filtfilt, find_peaks
+from scipy.signal import butter, filtfilt
 
 from jarvis_media_processor.video.activity import normalize_activity
 
@@ -30,16 +30,6 @@ class LagKnot:
     confidence: float = 0.0
 
 
-@dataclass(frozen=True)
-class SharedOnsetLandmark:
-    """A clear shared attack used as a lag pillar (FX hit, isolated bang, …)."""
-
-    time_seconds: float
-    lag_seconds: float
-    score: float
-    prominence: float
-
-
 @dataclass
 class FineWarpPlan:
     """Lag-field plan plus diagnostics."""
@@ -47,7 +37,6 @@ class FineWarpPlan:
     knots: list[LagKnot] = field(default_factory=list)
     global_lag_seconds: float = 0.0
     skipped_notes: list[str] = field(default_factory=list)
-    landmarks: list[SharedOnsetLandmark] = field(default_factory=list)
 
 
 def _to_mono(samples: NDArray[np.floating]) -> NDArray[np.float64]:
@@ -64,6 +53,73 @@ def loudness_normalize(samples: NDArray[np.floating], *, eps: float = 1e-8) -> N
     if rms < eps:
         return mono
     return mono * (0.1 / rms)
+
+
+def match_rms_gain(
+    samples: NDArray[np.floating],
+    reference: NDArray[np.floating],
+    *,
+    eps: float = 1e-8,
+    max_gain: float = 4.0,
+    active_threshold: float = 0.02,
+) -> tuple[NDArray[np.floating], float]:
+    """Apply one scalar gain so ``samples`` RMS ≈ ``reference`` RMS (mono).
+
+    Prefers **active-region** RMS (``|x| > active_threshold``) so silence /
+    sparse dialogue does not leave the graft quieter than the base where it
+    matters. Falls back to full-file RMS if either side has too little activity.
+    Multi-channel ``samples`` keep channel layout; gain is from mono mixes.
+    Gain is clipped to ``[1/max_gain, max_gain]``.
+    """
+    ref_mono = _to_mono(reference)
+    src = np.asarray(samples)
+    src_mono = _to_mono(src)
+
+    def _rms(mono: NDArray[np.floating]) -> float:
+        if mono.size == 0:
+            return 0.0
+        thr = float(active_threshold)
+        if thr > 0:
+            active = np.asarray(mono, dtype=np.float64)[np.abs(mono) > thr]
+            if active.size >= max(32, int(0.01 * mono.size)):
+                return float(np.sqrt(np.mean(np.square(active))))
+        return float(np.sqrt(np.mean(np.square(mono))))
+
+    ref_rms = _rms(ref_mono)
+    src_rms = _rms(src_mono)
+    if ref_rms < eps or src_rms < eps:
+        return np.asarray(samples), 1.0
+    gain = ref_rms / src_rms
+    lo = 1.0 / float(max_gain)
+    hi = float(max_gain)
+    gain = float(min(max(gain, lo), hi))
+    return np.asarray(src, dtype=np.float64) * gain, gain
+
+
+def reject_outlier_pillars(
+    lags: NDArray[np.floating],
+    pillars: NDArray[np.bool_],
+    *,
+    max_deviation_seconds: float = 0.45,
+) -> NDArray[np.bool_]:
+    """Drop pillars that disagree with the robust median lag.
+
+    When early high-confidence locks agree on a large residual (often near the
+    search edge), sparse opposite-sign locks later in the film must not pull
+    the interpolated field toward zero — that under-corrects and sounds like
+    progressive early drift.
+    """
+    mask = np.asarray(pillars, dtype=bool).copy()
+    vals = np.asarray(lags, dtype=np.float64)
+    if int(np.count_nonzero(mask)) < 3:
+        return mask
+    med = float(np.median(vals[mask]))
+    keep = np.abs(vals - med) <= float(max_deviation_seconds)
+    # Always keep the median-side majority; never wipe all pillars.
+    trimmed = mask & keep
+    if int(np.count_nonzero(trimmed)) >= max(2, int(0.25 * np.count_nonzero(mask))):
+        return trimmed
+    return mask
 
 
 def bandpass_filter(
@@ -208,124 +264,6 @@ def estimate_local_lag(
     return float(best_lag), float(best_score), float(zero_score)
 
 
-def _env_window_slice(
-    env: NDArray[np.floating],
-    *,
-    hop: float,
-    center_seconds: float,
-    window_seconds: float,
-) -> tuple[NDArray[np.float64], float]:
-    """Return ``(window_samples, window_start_seconds)`` for an envelope slice."""
-    if hop <= 0 or window_seconds <= 0:
-        return np.zeros(0, dtype=np.float64), 0.0
-    half = 0.5 * window_seconds
-    t0 = center_seconds - half
-    b0 = int(round(t0 / hop))
-    b1 = int(round((center_seconds + half) / hop)) + 1
-    if b0 < 0 or b1 > int(env.size) or b1 - b0 < 4:
-        return np.zeros(0, dtype=np.float64), 0.0
-    return np.asarray(env[b0:b1], dtype=np.float64), float(b0 * hop)
-
-
-def onset_peak_lag_hint(
-    base_env: NDArray[np.floating],
-    recon_env: NDArray[np.floating],
-    *,
-    hop: float,
-    center_seconds: float,
-    window_seconds: float,
-    max_lag_seconds: float,
-    min_peaks: int = 2,
-) -> tuple[float | None, int]:
-    """Soft magnet: median lag from matched onset peaks inside one window.
-
-    Returns ``(lag_or_None, n_matches)``. Does **not** hard-snap dialogue
-    landmarks; callers blend this hint with envelope correlation.
-    """
-    if hop <= 0 or max_lag_seconds <= 0:
-        return None, 0
-    base_w, base_t0 = _env_window_slice(
-        base_env,
-        hop=hop,
-        center_seconds=center_seconds,
-        window_seconds=window_seconds,
-    )
-    recon_w, recon_t0 = _env_window_slice(
-        recon_env,
-        hop=hop,
-        center_seconds=center_seconds,
-        window_seconds=window_seconds,
-    )
-    if base_w.size < 8 or recon_w.size < 8:
-        return None, 0
-
-    def _peaks(x: NDArray[np.float64]) -> NDArray[np.int64]:
-        peak = float(np.max(x)) if x.size else 0.0
-        if peak <= 1e-12:
-            return np.zeros(0, dtype=np.int64)
-        # Prefer sharp attacks; keep spacing so one transient is not many peaks.
-        min_dist = max(1, int(round(0.05 / hop)))
-        idx, _ = find_peaks(x, height=0.25 * peak, distance=min_dist)
-        return np.asarray(idx, dtype=np.int64)
-
-    b_peaks = _peaks(base_w)
-    r_peaks = _peaks(recon_w)
-    if b_peaks.size == 0 or r_peaks.size == 0:
-        return None, 0
-
-    b_times = base_t0 + b_peaks.astype(np.float64) * hop
-    r_times = recon_t0 + r_peaks.astype(np.float64) * hop
-    lags: list[float] = []
-    used: set[int] = set()
-    for bt in b_times:
-        best_j = -1
-        best_abs = float(max_lag_seconds) + 1.0
-        for j, rt in enumerate(r_times):
-            if j in used:
-                continue
-            d = float(rt - bt)
-            ad = abs(d)
-            if ad <= max_lag_seconds and ad < best_abs:
-                best_abs = ad
-                best_j = j
-        if best_j >= 0:
-            used.add(best_j)
-            lags.append(float(r_times[best_j] - bt))
-
-    if len(lags) < int(min_peaks):
-        return None, len(lags)
-    return float(np.median(np.asarray(lags, dtype=np.float64))), len(lags)
-
-
-def blend_lag_with_onset_peaks(
-    corr_lag: float,
-    *,
-    peak_lag: float | None,
-    n_matches: int,
-    peak_weight: float,
-    min_peaks: int = 2,
-) -> float:
-    """Pull correlation lag toward matched onset peaks (bounded soft magnet)."""
-    w = float(peak_weight)
-    if (
-        peak_lag is None
-        or w <= 0.0
-        or int(n_matches) < int(min_peaks)
-    ):
-        return float(corr_lag)
-    # More matches → slightly stronger pull, capped by peak_weight.
-    strength = min(w, w * (0.5 + 0.25 * float(n_matches)))
-    # Prefer the peak magnet more when correlation chased a much larger lag
-    # than shared attacks suggest (typical cross-language false lock).
-    if abs(float(corr_lag)) > abs(float(peak_lag)) + 0.08:
-        strength = min(1.0, strength + 0.25)
-    # Dialogue-polish band: small peak lags get a firmer pull.
-    if abs(float(peak_lag)) <= 0.25:
-        strength = min(1.0, strength + 0.15)
-    strength = min(max(strength, 0.0), 1.0)
-    return float((1.0 - strength) * corr_lag + strength * float(peak_lag))
-
-
 def context_improvement(
     base_env: NDArray[np.floating],
     recon_env: NDArray[np.floating],
@@ -389,272 +327,20 @@ def select_lag_pillars(
     return (conf >= float(confidence_tau)) & (sc >= float(min_pillar_score))
 
 
-def _interval_blocks_bridge(
-    t_a: float,
-    t_b: float,
-    break_intervals: list[tuple[float, float]] | None,
-) -> bool:
-    """True when any structural break overlaps the open interval (t_a, t_b)."""
-    if not break_intervals:
-        return False
-    lo = min(float(t_a), float(t_b))
-    hi = max(float(t_a), float(t_b))
-    for b0, b1 in break_intervals:
-        s = float(b0)
-        e = float(b1)
-        if e <= s:
-            continue
-        # Touching at an endpoint is OK; overlapping the open span is not.
-        if s < hi and e > lo and not (e <= lo + 1e-9 or s >= hi - 1e-9):
-            # Require a positive-length overlap with the interior.
-            overlap = min(e, hi) - max(s, lo)
-            if overlap > 1e-6:
-                return True
-    return False
-
-
 def interpolate_from_pillars(
     times: NDArray[np.floating],
     lags: NDArray[np.floating],
     pillars: NDArray[np.bool_],
     *,
     fallback_lag: float = 0.0,
-    max_gap_seconds: float | None = None,
-    extrapolate_seconds: float | None = None,
-    break_intervals: list[tuple[float, float]] | None = None,
 ) -> NDArray[np.float64]:
-    """Dense field = interpolate pillar lags; identity fallback outside pillars.
-
-    When ``max_gap_seconds`` is set, gaps larger than that between neighboring
-    pillars do not bridge. Structural ``break_intervals`` (missing-base / surplus
-    seams on the base timeline) also forbid bridging. Beyond the first/last
-    pillar, ``extrapolate_seconds`` holds lag with inertia (default: half gap).
-    """
+    """Dense field = interpolate pillar lags; identity fallback outside pillars."""
     t = np.asarray(times, dtype=np.float64)
     lag = np.asarray(lags, dtype=np.float64)
     mask = np.asarray(pillars, dtype=bool)
     if not np.any(mask):
         return np.full(t.shape, float(fallback_lag), dtype=np.float64)
-
-    if max_gap_seconds is None or float(max_gap_seconds) <= 0:
-        if not break_intervals:
-            return np.interp(t, t[mask], lag[mask]).astype(np.float64)
-        # Still need break-aware bridging even without a max gap.
-        max_gap = float(np.inf)
-    else:
-        max_gap = float(max_gap_seconds)
-
-    hold = (
-        float(extrapolate_seconds)
-        if extrapolate_seconds is not None and float(extrapolate_seconds) > 0
-        else 0.5 * (max_gap if np.isfinite(max_gap) else 90.0)
-    )
-    pillar_t = t[mask]
-    pillar_lag = lag[mask]
-    out = np.full(t.shape, float(fallback_lag), dtype=np.float64)
-    n_p = int(pillar_t.size)
-
-    # Inertia: hold first/last pillar lag for a bounded outward span.
-    out[(t < float(pillar_t[0])) & (t >= float(pillar_t[0]) - hold)] = float(
-        pillar_lag[0]
-    )
-    out[(t > float(pillar_t[-1])) & (t <= float(pillar_t[-1]) + hold)] = float(
-        pillar_lag[-1]
-    )
-
-    if n_p == 1:
-        out[np.abs(t - float(pillar_t[0])) <= hold] = float(pillar_lag[0])
-        return out
-
-    for i in range(n_p - 1):
-        t_a = float(pillar_t[i])
-        t_b = float(pillar_t[i + 1])
-        la = float(pillar_lag[i])
-        lb = float(pillar_lag[i + 1])
-        gap = t_b - t_a
-        blocked = _interval_blocks_bridge(t_a, t_b, break_intervals)
-        if gap <= max_gap + 1e-9 and not blocked:
-            sel = (t >= t_a) & (t <= t_b)
-            if np.any(sel):
-                out[sel] = np.interp(t[sel], [t_a, t_b], [la, lb])
-        else:
-            # Large or structural gap: local hold only (inertia), no bridge.
-            out[(t >= t_a) & (t <= min(t_a + hold, t_b))] = la
-            out[(t <= t_b) & (t >= max(t_b - hold, t_a))] = lb
-    return out
-
-
-def find_clear_shared_landmarks(
-    base_env: NDArray[np.floating],
-    recon_env: NDArray[np.floating],
-    *,
-    hop: float,
-    max_lag_seconds: float,
-    min_prominence_ratio: float = 0.35,
-    min_peak_distance_seconds: float = 2.5,
-    max_landmarks: int = 200,
-    min_landmark_score: float = 0.28,
-    min_score_improvement: float = 0.04,
-) -> list[SharedOnsetLandmark]:
-    """Detect clear coincident attacks (explosions, isolated hits, …).
-
-    Landmarks require a prominent base onset with a unique recon partner inside
-    ``±max_lag`` (mutual nearest), must beat lag=0 by a margin, and must not
-    sit on the search edge. This is the primary “magnet” — not a 1:1 dialogue
-    landmark snap.
-    """
-    if hop <= 0 or max_lag_seconds <= 0:
-        return []
-    base = np.asarray(base_env, dtype=np.float64)
-    recon = np.asarray(recon_env, dtype=np.float64)
-    if base.size < 8 or recon.size < 8:
-        return []
-
-    peak_b = float(np.max(base))
-    peak_r = float(np.max(recon))
-    if peak_b <= 1e-12 or peak_r <= 1e-12:
-        return []
-
-    min_dist = max(1, int(round(float(min_peak_distance_seconds) / hop)))
-    b_idx, b_prop = find_peaks(
-        base,
-        height=float(min_prominence_ratio) * peak_b,
-        distance=min_dist,
-        prominence=float(min_prominence_ratio) * 0.5 * peak_b,
-    )
-    r_idx, r_prop = find_peaks(
-        recon,
-        height=float(min_prominence_ratio) * peak_r,
-        distance=min_dist,
-        prominence=float(min_prominence_ratio) * 0.5 * peak_r,
-    )
-    if b_idx.size == 0 or r_idx.size == 0:
-        return []
-
-    b_times = b_idx.astype(np.float64) * hop
-    r_times = r_idx.astype(np.float64) * hop
-    b_prom = np.asarray(b_prop["prominences"], dtype=np.float64)
-    edge = float(max_lag_seconds) * 0.85
-    # Local refine stays near the peak match (do not re-open full ±max search).
-    refine_radius = min(0.12, 0.25 * float(max_lag_seconds))
-    refine_hops = max(1, int(round(refine_radius / hop)))
-
-    # Mutual nearest match within ±max_lag.
-    landmarks: list[SharedOnsetLandmark] = []
-    used_r: set[int] = set()
-    order = np.argsort(-b_prom)  # strongest base attacks first
-    for bi in order:
-        bt = float(b_times[int(bi)])
-        best_j = -1
-        best_abs = float(max_lag_seconds) + 1.0
-        for j, rt in enumerate(r_times):
-            if j in used_r:
-                continue
-            d = float(rt - bt)
-            ad = abs(d)
-            if ad <= max_lag_seconds and ad < best_abs:
-                best_abs = ad
-                best_j = j
-        if best_j < 0:
-            continue
-        # Mutual: recon peak's nearest base peak should be this one.
-        rt = float(r_times[best_j])
-        back_i = int(np.argmin(np.abs(b_times - rt)))
-        if abs(float(b_times[back_i]) - bt) > max(hop * 2.0, 0.05):
-            continue
-        lag = rt - bt
-        if abs(lag) >= edge:
-            continue
-        zero_sc = _window_corr(
-            base,
-            recon,
-            hop=hop,
-            center_seconds=bt,
-            lag_seconds=0.0,
-            window_seconds=1.5,
-        )
-        refined = lag
-        best_sc = _window_corr(
-            base,
-            recon,
-            hop=hop,
-            center_seconds=bt,
-            lag_seconds=lag,
-            window_seconds=1.5,
-        )
-        for dh in range(-refine_hops, refine_hops + 1):
-            cand = lag + dh * hop
-            if abs(cand) >= edge:
-                continue
-            sc = _window_corr(
-                base,
-                recon,
-                hop=hop,
-                center_seconds=bt,
-                lag_seconds=cand,
-                window_seconds=1.5,
-            )
-            if sc > best_sc:
-                best_sc = sc
-                refined = cand
-        if abs(refined) >= edge:
-            continue
-        if best_sc < float(min_landmark_score):
-            continue
-        if best_sc - float(zero_sc) < float(min_score_improvement):
-            continue
-        used_r.add(best_j)
-        landmarks.append(
-            SharedOnsetLandmark(
-                time_seconds=bt,
-                lag_seconds=float(refined),
-                score=float(best_sc),
-                prominence=float(b_prom[int(bi)]),
-            )
-        )
-        if len(landmarks) >= int(max_landmarks):
-            break
-
-    landmarks.sort(key=lambda lm: lm.time_seconds)
-    return landmarks
-
-
-def filter_landmarks_by_local_consensus(
-    landmarks: list[SharedOnsetLandmark],
-    *,
-    window_seconds: float = 90.0,
-    max_deviation_seconds: float = 0.22,
-    min_neighbors: int = 2,
-) -> list[SharedOnsetLandmark]:
-    """Drop isolated landmark lags that disagree with nearby landmarks.
-
-    Cross-language peak pairing still produces occasional ±0.6–0.9 s false
-    locks. A clear shared-FX chain should be locally coherent; outliers are
-    not used as pillars.
-    """
-    if not landmarks:
-        return []
-    if window_seconds <= 0 or max_deviation_seconds <= 0:
-        return list(landmarks)
-
-    kept: list[SharedOnsetLandmark] = []
-    times = np.asarray([lm.time_seconds for lm in landmarks], dtype=np.float64)
-    lags = np.asarray([lm.lag_seconds for lm in landmarks], dtype=np.float64)
-    half = float(window_seconds)
-    for i, lm in enumerate(landmarks):
-        sel = np.abs(times - float(lm.time_seconds)) <= half
-        # Exclude self from neighbor count, but include in median for stability.
-        n_others = int(np.count_nonzero(sel)) - 1
-        if n_others < int(min_neighbors):
-            # Sparse region: keep only small polish lags (large isolated locks
-            # are the usual false matches).
-            if abs(float(lm.lag_seconds)) <= float(max_deviation_seconds):
-                kept.append(lm)
-            continue
-        local_med = float(np.median(lags[sel]))
-        if abs(float(lm.lag_seconds) - local_med) <= float(max_deviation_seconds):
-            kept.append(lm)
-    return kept
+    return np.interp(t, t[mask], lag[mask]).astype(np.float64)
 
 
 def estimate_dense_lag_field(
@@ -665,43 +351,22 @@ def estimate_dense_lag_field(
     duration_seconds: float,
     window_seconds: float = 4.0,
     step_seconds: float = 2.0,
-    max_lag_seconds: float = 0.45,
+    max_lag_seconds: float = 1.0,
     context_window_seconds: float = 10.0,
     prior_weight: float = 0.02,
     smooth_seconds: float = 20.0,
     confidence_tau: float = 0.08,
     min_pillar_score: float = 0.4,
-    max_interp_gap_seconds: float = 120.0,
-    onset_peak_weight: float = 0.45,
-    extrapolate_seconds: float = 45.0,
-    landmark_min_prominence: float = 0.35,
-    break_intervals: list[tuple[float, float]] | None = None,
-) -> tuple[
-    NDArray[np.float64],
-    NDArray[np.float64],
-    list[LagKnot],
-    float,
-    list[str],
-    list[SharedOnsetLandmark],
-]:
-    """Dense lag grid from **clear shared onset landmarks**, then interpolate.
+) -> tuple[NDArray[np.float64], NDArray[np.float64], list[LagKnot], float, list[str]]:
+    """Dense lag grid from high-confidence pillars, interpolated elsewhere.
 
-    Strategy (general, not title-specific):
-    1. Find strong coincident attacks (landmarks) — the real magnet.
-    2. Those landmarks are the only pillars (dense window correlation is not).
-    3. Interpolate between consecutive landmarks when the gap is bounded and
-       no structural break (missing-base / seam) sits between them.
-    4. Extrapolate with inertia (hold) beyond landmarks for a bounded span.
+    Low-confidence steps do **not** fall back to a film-wide prior (that pulled
+    +0.45s regions toward −0.08s and made late audio later). They inherit the
+    surrounding pillar lag via interpolation, or 0 outside all pillars.
 
-    ``onset_peak_weight`` / ``confidence_tau`` / ``min_pillar_score`` remain for
-    API compatibility; pillars come from landmarks. Returns
-    ``(times, lags, knots, global_lag, notes, landmarks)``.
+    Returns ``(times, lags, knots, global_lag, notes)``.
     """
-    del window_seconds, context_window_seconds, prior_weight, smooth_seconds
-    del confidence_tau, min_pillar_score, onset_peak_weight  # landmark-first
-
     notes: list[str] = []
-    empty_lm: list[SharedOnsetLandmark] = []
     if hop <= 0 or duration_seconds <= 0 or step_seconds <= 0:
         return (
             np.zeros(0),
@@ -709,83 +374,107 @@ def estimate_dense_lag_field(
             [],
             0.0,
             ["Invalid envelope timing for lag-field estimation."],
-            empty_lm,
         )
 
-    pad = max(1.0, float(max_lag_seconds) + 0.5)
+    pad = 0.5 * max(window_seconds, context_window_seconds) + max_lag_seconds
     t0 = pad
     t1 = duration_seconds - pad
     if t1 <= t0:
-        return (
-            np.zeros(0),
-            np.zeros(0),
-            [],
-            0.0,
-            ["Timeline too short for fine-warp."],
-            empty_lm,
-        )
+        return np.zeros(0), np.zeros(0), [], 0.0, ["Timeline too short for fine-warp."]
 
     centers = np.arange(t0, t1 + 0.5 * step_seconds, step_seconds, dtype=np.float64)
-    raw_landmarks = find_clear_shared_landmarks(
-        base_env,
-        recon_env,
-        hop=hop,
-        max_lag_seconds=max_lag_seconds,
-        min_prominence_ratio=landmark_min_prominence,
-    )
-    landmarks = filter_landmarks_by_local_consensus(raw_landmarks)
-    notes.append(
-        f"Clear shared onset landmarks={len(raw_landmarks)} "
-        f"(prominence≥{float(landmark_min_prominence):.2f}); "
-        f"after local consensus={len(landmarks)}."
-    )
-
-    pillars = np.zeros(centers.size, dtype=bool)
-    pillar_lags = np.zeros(centers.size, dtype=np.float64)
+    edge_eps = max(hop * 0.75, 1e-3)
+    raw_lags = np.zeros(centers.size, dtype=np.float64)
     conf = np.zeros(centers.size, dtype=np.float64)
     scores = np.zeros(centers.size, dtype=np.float64)
     improves = np.zeros(centers.size, dtype=np.float64)
 
-    # Snap each landmark onto the nearest dense knot as a pillar.
-    for lm in landmarks:
-        idx = int(np.argmin(np.abs(centers - lm.time_seconds)))
-        # Prefer the stronger landmark if two snap to the same knot.
-        if pillars[idx] and conf[idx] >= float(lm.score) * float(lm.prominence):
-            continue
-        pillars[idx] = True
-        pillar_lags[idx] = float(lm.lag_seconds)
-        scores[idx] = float(lm.score)
-        conf[idx] = float(max(lm.score, 0.0) * max(lm.prominence, 0.0))
-        improves[idx] = float(lm.score)
+    for i, center in enumerate(centers):
+        lag, score, zero_score = estimate_local_lag(
+            base_env,
+            recon_env,
+            hop=hop,
+            center_seconds=float(center),
+            window_seconds=window_seconds,
+            max_lag_seconds=max_lag_seconds,
+        )
+        margin = float(score - zero_score)
+        ctx = context_improvement(
+            base_env,
+            recon_env,
+            hop=hop,
+            center_seconds=float(center),
+            proposed_lag=lag,
+            context_window_seconds=context_window_seconds,
+        )
+        scores[i] = score
+        improves[i] = ctx
+        raw_lags[i] = lag
+        c = max(0.0, margin) * max(0.0, ctx)
+        # Distrust saturations at the search edge (often wrong cross-lang peaks).
+        if abs(lag) >= max_lag_seconds - edge_eps:
+            c *= 0.2
+        # Weak absolute lock: do not let thin margins create pillars.
+        if score < float(min_pillar_score):
+            c *= 0.25
+        conf[i] = c
 
+    pillars = select_lag_pillars(
+        conf,
+        scores,
+        confidence_tau=confidence_tau,
+        min_pillar_score=min_pillar_score,
+    )
+    n_before = int(np.count_nonzero(pillars))
+    pillars = reject_outlier_pillars(raw_lags, pillars)
     n_pillars = int(np.count_nonzero(pillars))
+    n_rejected = n_before - n_pillars
     if n_pillars:
-        global_lag = float(np.median(pillar_lags[pillars]))
+        global_lag = float(np.median(raw_lags[pillars]))
     else:
         global_lag = 0.0
     notes.append(
-        f"Lag pillars={n_pillars}/{centers.size} (landmark-sourced); "
-        f"median pillar lag={global_lag:+.3f}s."
+        f"Lag pillars={n_pillars}/{centers.size}; median pillar lag={global_lag:+.3f}s."
     )
-    if break_intervals:
+    if n_rejected:
         notes.append(
-            f"Structural break intervals respected: {len(break_intervals)} "
-            "(no interp across missing-base / seams)."
+            f"Rejected {n_rejected} outlier pillar(s) disagreeing with median lag "
+            f"(keeps residual correction from washing out mid/late film)."
         )
+
+    # Light pull of pillar lags toward median (stability), then short smooth on pillars.
+    pillar_lags = raw_lags.copy()
+    for i in np.where(pillars)[0]:
+        c = float(conf[i])
+        pillar_lags[i] = (c * raw_lags[i] + prior_weight * global_lag) / (
+            c + prior_weight
+        )
+
+    radius = max(0, int(round(smooth_seconds / step_seconds)))
+    if radius > 0 and n_pillars >= 3:
+        smoothed = pillar_lags.copy()
+        pillar_idx = np.where(pillars)[0]
+        for i in pillar_idx:
+            lo = max(0, i - radius)
+            hi = min(centers.size, i + radius + 1)
+            local = np.zeros(centers.size, dtype=bool)
+            local[lo:hi] = pillars[lo:hi]
+            if not np.any(local):
+                continue
+            w = conf[local]
+            v = pillar_lags[local]
+            smoothed[i] = float(np.average(v, weights=np.maximum(w, 1e-6)))
+        pillar_lags = smoothed
 
     blended = interpolate_from_pillars(
         centers,
         pillar_lags,
         pillars,
         fallback_lag=0.0,
-        max_gap_seconds=max_interp_gap_seconds,
-        extrapolate_seconds=extrapolate_seconds,
-        break_intervals=break_intervals,
     )
     notes.append(
-        "Interpolate between clear landmarks within "
-        f"{float(max_interp_gap_seconds):.0f}s when no structural break; "
-        f"extrapolate/hold up to {float(extrapolate_seconds):.0f}s (inertia)."
+        "Low-confidence steps interpolate adjacent pillars "
+        "(not a film-wide prior; avoids wrong-direction fallback)."
     )
 
     knots = [
@@ -798,7 +487,7 @@ def estimate_dense_lag_field(
         )
         for i in range(centers.size)
     ]
-    return centers, blended, knots, float(global_lag), notes, landmarks
+    return centers, blended, knots, float(global_lag), notes
 
 
 def lag_curve_from_dense(
@@ -866,7 +555,7 @@ def plan_lag_field(
     recon_samples: NDArray[np.floating],
     sample_rate: int,
     *,
-    max_lag_seconds: float = 0.45,
+    max_lag_seconds: float = 1.0,
     window_seconds: float = 4.0,
     step_seconds: float = 2.0,
     context_window_seconds: float = 10.0,
@@ -874,17 +563,12 @@ def plan_lag_field(
     smooth_seconds: float = 20.0,
     confidence_tau: float = 0.08,
     min_pillar_score: float = 0.4,
-    max_interp_gap_seconds: float = 120.0,
-    onset_peak_weight: float = 0.45,
-    extrapolate_seconds: float = 45.0,
-    landmark_min_prominence: float = 0.35,
-    break_intervals: list[tuple[float, float]] | None = None,
     hop_seconds: float = 0.01,
     frame_seconds: float = 0.04,
     band_low_hz: float = 300.0,
     band_high_hz: float = 6000.0,
 ) -> tuple[NDArray[np.float64], FineWarpPlan]:
-    """Estimate a dense lag curve from clear shared onset landmarks."""
+    """Estimate a dense lag curve from comparable onset envelopes."""
     base_mono = _to_mono(base_samples)
     recon_arr = np.asarray(recon_samples, dtype=np.float64)
     recon_mono = _to_mono(recon_arr)
@@ -911,7 +595,7 @@ def plan_lag_field(
     )
     hop = float(hop) if hop > 0 else hop_seconds
 
-    times, lags, knots, global_lag, notes, landmarks = estimate_dense_lag_field(
+    times, lags, knots, global_lag, notes = estimate_dense_lag_field(
         base_env,
         recon_env,
         hop=hop,
@@ -924,17 +608,11 @@ def plan_lag_field(
         smooth_seconds=smooth_seconds,
         confidence_tau=confidence_tau,
         min_pillar_score=min_pillar_score,
-        max_interp_gap_seconds=max_interp_gap_seconds,
-        onset_peak_weight=onset_peak_weight,
-        extrapolate_seconds=extrapolate_seconds,
-        landmark_min_prominence=landmark_min_prominence,
-        break_intervals=break_intervals,
     )
     plan = FineWarpPlan(
         knots=knots,
         global_lag_seconds=global_lag,
         skipped_notes=notes,
-        landmarks=landmarks,
     )
     curve = lag_curve_from_dense(
         times,
@@ -950,7 +628,7 @@ def plan_and_apply_fine_warp(
     recon_samples: NDArray[np.floating],
     sample_rate: int,
     *,
-    max_lag_seconds: float = 0.45,
+    max_lag_seconds: float = 1.0,
     window_seconds: float = 4.0,
     step_seconds: float = 2.0,
     context_window_seconds: float = 10.0,
@@ -958,15 +636,17 @@ def plan_and_apply_fine_warp(
     smooth_seconds: float = 20.0,
     confidence_tau: float = 0.08,
     min_pillar_score: float = 0.4,
-    max_interp_gap_seconds: float = 120.0,
-    onset_peak_weight: float = 0.45,
-    extrapolate_seconds: float = 45.0,
-    landmark_min_prominence: float = 0.35,
-    break_intervals: list[tuple[float, float]] | None = None,
     band_low_hz: float = 300.0,
     band_high_hz: float = 6000.0,
+    polish_max_lag_seconds: float = 0.25,
 ) -> tuple[NDArray[np.floating], FineWarpPlan]:
-    """Build a landmark-based lag field and apply it to reconstructed audio."""
+    """Build a dense onset-based lag field and apply it to reconstructed audio.
+
+    Optional second **polish** pass (``polish_max_lag_seconds`` > 0) re-estimates
+    a narrow residual field on the warped audio. This trims tenths-of-a-second
+    leftovers after the coarse ±``max_lag_seconds`` pass without reopening a
+    wide search (generic coarse→fine; not title-specific).
+    """
     recon_arr = np.asarray(recon_samples, dtype=np.float64)
     base_mono = _to_mono(base_samples)
     n = min(
@@ -990,13 +670,34 @@ def plan_and_apply_fine_warp(
         smooth_seconds=smooth_seconds,
         confidence_tau=confidence_tau,
         min_pillar_score=min_pillar_score,
-        max_interp_gap_seconds=max_interp_gap_seconds,
-        onset_peak_weight=onset_peak_weight,
-        extrapolate_seconds=extrapolate_seconds,
-        landmark_min_prominence=landmark_min_prominence,
-        break_intervals=break_intervals,
         band_low_hz=band_low_hz,
         band_high_hz=band_high_hz,
     )
     warped = apply_lag_curve(recon_work, sample_rate, curve)
+
+    polish = float(polish_max_lag_seconds)
+    if polish > 1e-6:
+        # Narrow residual polish: denser steps, shorter windows, same envelopes.
+        polish_curve, polish_plan = plan_lag_field(
+            base_mono[:n],
+            warped,
+            sample_rate,
+            max_lag_seconds=polish,
+            window_seconds=min(2.0, float(window_seconds)),
+            step_seconds=min(1.0, float(step_seconds)),
+            context_window_seconds=min(4.0, float(context_window_seconds)),
+            prior_weight=prior_weight,
+            smooth_seconds=min(8.0, float(smooth_seconds)),
+            confidence_tau=confidence_tau,
+            min_pillar_score=max(0.25, float(min_pillar_score) * 0.7),
+            band_low_hz=band_low_hz,
+            band_high_hz=band_high_hz,
+        )
+        warped = apply_lag_curve(warped, sample_rate, polish_curve)
+        plan.skipped_notes.append(
+            f"Polish pass ±{polish:.2f}s: "
+            + "; ".join(polish_plan.skipped_notes[:2])
+            + f"; polish median={polish_plan.global_lag_seconds:+.3f}s."
+        )
+
     return warped, plan

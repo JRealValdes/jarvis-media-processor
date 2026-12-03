@@ -20,18 +20,20 @@ Artifacts under the workspace:
 | File | Role |
 |------|------|
 | `base_track0_fine_warp.wav` | Base track 0 extract (reference) |
-| `donor_on_base_fine.wav` | Warped reconstructed audio |
-| `fine_warp_plan.json` | Dense lag knots + clear landmarks (debug) |
+| `donor_on_base_fine.wav` | Warped reconstructed audio (optional RMS match to base) |
+| `fine_warp_plan.json` | Dense lag knots + notes (debug) |
 
 ## How it works (mental model)
 
 1. **Comparable envelopes** — loudness-normalize both tracks, band-pass (~300–6000 Hz), then onset/flux energy. Shared FX and attacks correlate better than cross-language dialogue RMS.
-2. **Clear shared landmarks** — prominent, mutually matched onset peaks (explosions, isolated hits, sharp coincident attacks). These are the **only** lag pillars. Not a 1:1 dialogue-landmark snap; weak/ambiguous peaks are ignored. Search-edge saturations are rejected.
-3. **Interpolate between landmarks** — when two consecutive landmarks are within `JMP_FINE_WARP_MAX_INTERP_GAP_SECONDS` **and** no structural break lies between them (missing-base, uncertain span, or gap between keep segments), linearly interpolate `L(t)`.
-4. **Inertia / extrapolate** — beyond the first/last landmark (and at large or structural gaps), hold the nearest landmark lag for up to `JMP_FINE_WARP_EXTRAPOLATE_SECONDS`, then fall back toward identity. No film-wide prior.
-5. **Apply** — continuous `L(t)` on the reconstructed WAV; mux as usual.
+2. **Dense local lag search** — every few seconds, find best lag within ±`JMP_FINE_WARP_MAX_LAG_SECONDS` (default 1 s) via envelope correlation; score margin vs lag=0 and a wider context window.
+3. **Pillars** — keep only steps with enough confidence **and** absolute correlation (reject thin “best of a flat neighborhood” peaks). Pillars that disagree strongly with the robust median lag are dropped so mid/late film does not wash a coherent residual toward zero.
+4. **Interpolate** — low-confidence steps inherit adjacent pillars. They must **not** snap to a film-wide prior of mixed signs (that can push the wrong direction).
+5. **Apply** — continuous `L(t)` on the reconstructed WAV.
+6. **Polish pass (optional, default ±0.25 s)** — re-estimate a **narrow** residual field on the warped audio and apply again (coarse→fine). Trims tenths-of-a-second leftovers without reopening a ±1 s search.
+7. **RMS match (optional, default on)** — one scalar gain so grafted **active-region** RMS ≈ base (silence-gated); does not change timing.
 
-Design lessons (general, not title-specific): do not snap dialogue landmarks 1:1; do not let dense window correlation at the search edge become pillars; do not bridge across surplus/missing seams; do not fall back to a single global lag for the whole runtime.
+Design lessons (general, not title-specific): do not snap dialogue landmarks 1:1; do not leave accept/reject islands that fall back to `L=0` next to corrected regions; do not fall back to a single global lag for the whole runtime.
 
 ## Knobs (`JMP_FINE_WARP_*`)
 
@@ -39,36 +41,40 @@ See `Settings` in `jarvis_media_processor.config.settings`. Important ones:
 
 | Variable | Default | Role |
 |----------|---------|------|
-| `MAX_LAG_SECONDS` | `0.45` | Residual polish band when matching landmark partners (wider searches → cross-lang false locks) |
-| `MAX_INTERP_GAP_SECONDS` | `120.0` | Max landmark gap that may bridge by interpolation |
-| `EXTRAPOLATE_SECONDS` | `45.0` | Inertia hold beyond landmarks / at large gaps |
-| `LANDMARK_MIN_PROMINENCE` | `0.35` | Min onset prominence ratio for a clear landmark |
+| `MAX_LAG_SECONDS` | `1.0` | Search radius per window |
+| `WINDOW_SECONDS` | `4.0` | Local correlation window |
+| `STEP_SECONDS` | `2.0` | Dense grid step |
+| `CONTEXT_WINDOW_SECONDS` | `10.0` | Big-picture improvement vs lag=0 |
+| `CONFIDENCE_TAU` | `0.08` | Min confidence to be a pillar |
+| `MIN_PILLAR_SCORE` | `0.4` | Min absolute correlation to be a pillar |
+| `SMOOTH_SECONDS` | `20.0` | Smooth among pillars only |
 | `BAND_LOW_HZ` / `BAND_HIGH_HZ` | `300` / `6000` | Band before onset envelope |
-| `WINDOW_SECONDS` / `STEP_SECONDS` | `4.0` / `2.0` | Dense knot grid for the plan JSON (reporting) |
+| `POLISH_MAX_LAG_SECONDS` | `0.25` | Second-pass residual band (`0` disables) |
+| `MATCH_RMS_TO_BASE` | `true` | One scalar gain vs base active-region RMS |
 
 ## When another title goes wrong
 
-Inspect `fine_warp_plan.json` (`landmarks` + applied knots) and compare base track 0 vs `donor_on_base.wav` (pre-warp) and `donor_on_base_fine.wav` (post-warp) around the bad timestamp.
+Inspect `fine_warp_plan.json` and compare base track 0 vs `donor_on_base.wav` (pre-warp) and `donor_on_base_fine.wav` (post-warp) around the bad timestamp.
 
 | Symptom | Likely cause | Where to look / what to try |
 |---------|--------------|-----------------------------|
-| Alternating “perfect / early / late” | Landmarks too sparse or bridging a seam | Landmark count; break intervals; tighten/gap settings |
-| Whole stretch late or early by ~constant | Bad landmark lag or over-long inertia hold | Landmark `lag_seconds` at a clear FX hit vs applied field |
-| Slight residual early/late in dialogue | Few shared attacks in that stretch | Lower `LANDMARK_MIN_PROMINENCE` slightly; check whether breaks are over-splitting |
-| Still off by ~1 s after fine-warp | Residual larger than search, or **align/reconstruct** placed the chunk wrong | Fix alignment first |
-| Almost no change vs reconstruct | Too few landmarks | Plan notes; prominence floor; envelope band |
-| Correction in the **wrong direction** | Sign of `L` misapplied | Confirm `out[t]=recon[t+L]` with a known late/early click |
+| Alternating “perfect / early / late” | Sparse islands or wrong fallback (prior / zero gaps) | Knot density; ensure weak regions **interpolate pillars**, not a film-wide prior |
+| Whole stretch late or early by ~constant | Under/over pillar lag; prior pull too strong | Raw local lag at a clear FX hit vs applied `lag_seconds`; lower `PRIOR_WEIGHT` |
+| Still off by ~1 s after fine-warp | Residual larger than search, or **align/reconstruct** placed the chunk wrong | Wide lag sweep on **pre-warp** WAV; if true lag ≫ max or correlation is flat, fix alignment first |
+| Dialogue scenes worse, FX scenes fine | Envelope still speech-dominated | Raise band low / rely more on onsets; raise `MIN_PILLAR_SCORE` |
+| Almost no change vs reconstruct | Too few pillars | Plan notes (`Lag pillars=N/...`); loosen tau/score slightly or check extract SR/channels |
+| Correction in the **wrong direction** | Sign of `L` misapplied or fallback to a prior with opposite sign | Confirm `out[t]=recon[t+L]` with a known late/early click; never gate weak steps to a global median of mixed signs |
+| Good lock just before a line, line itself late | Smooth/prior bled away from a strong pillar into a weak window | Pillar interp should hold ~pillar lag across the weak span; check knots at ±20 s |
 
 ### Debug recipe
 
 1. Note the timecode (base timeline).
-2. On **reconstruct** (not fine) audio, check nearest landmarks in `fine_warp_plan.json`.
-3. Read applied `L` from knots at that time.
-4. If landmarks are strong and applied `L` disagrees → interp / break / inertia bug. If no landmark nearby → do not invent a title-specific delay; improve landmark quality or accept content mismatch.
+2. On **reconstruct** (not fine) audio, sweep local lag ±1 s with the same onset envelopes; record best lag and score vs lag=0.
+3. Read applied `L` from `fine_warp_plan.json` at that time.
+4. If (2) is strong and (3) disagrees → field / pillar / prior bug. If (2) is weak/flat → do not trust fine-warp there; improve align or accept content mismatch.
 5. Re-mux only after `donor_on_base_fine.wav` changes.
 
 ## Related
 
 - Product / sync strategy: GitHub [#16](https://github.com/JRealValdes/jarvis-media-processor/issues/16)
 - Fine-warp feature tracking: GitHub [#49](https://github.com/JRealValdes/jarvis-media-processor/issues/49)
-- Landmark magnet follow-up: GitHub [#86](https://github.com/JRealValdes/jarvis-media-processor/issues/86)

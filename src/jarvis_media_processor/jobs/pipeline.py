@@ -209,25 +209,12 @@ def run_graft_pipeline(
             _check_cancel(store, job_id)
             emit(70.0, "fine_warp", "Fine-warping reconstructed audio vs base reference")
             fine_dir = work / "fine-warp"
-            break_intervals: list[tuple[float, float]] = [
-                (float(item.start), float(item.end))
-                for item in list(alignment.missing_base_intervals)
-                + list(alignment.uncertain_intervals)
-            ]
-            # Gaps between keep segments are seams — do not interpolate across.
-            segs = sorted(alignment.segments, key=lambda s: float(s.base_start))
-            for left, right in zip(segs, segs[1:], strict=False):
-                gap0 = float(left.base_end)
-                gap1 = float(right.base_start)
-                if gap1 - gap0 > 0.25:
-                    break_intervals.append((gap0, gap1))
             fine = fine_warp_reconstructed_audio(
                 params.base_path,
                 recon.output_wav,
                 fine_dir,
                 settings=cfg,
                 base_audio_stream_index=base_audio_idx,
-                break_intervals=break_intervals or None,
             )
             donor_audio = fine.output_wav
             record.artifacts["fine_warped_wav"] = fine.output_wav

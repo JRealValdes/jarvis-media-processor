@@ -15,6 +15,7 @@ from jarvis_media_processor.reconstruct.extract import extract_donor_wav
 from jarvis_media_processor.reconstruct.fine_warp import (
     FineWarpPlan,
     LagKnot,
+    match_rms_gain,
     plan_and_apply_fine_warp,
 )
 
@@ -55,15 +56,6 @@ def _write_plan_json(path: Path, plan: FineWarpPlan) -> None:
         "global_lag_seconds": plan.global_lag_seconds,
         "knots": _knots_as_dicts(plan.knots),
         "skipped_notes": list(plan.skipped_notes),
-        "landmarks": [
-            {
-                "time_seconds": lm.time_seconds,
-                "lag_seconds": lm.lag_seconds,
-                "score": lm.score,
-                "prominence": lm.prominence,
-            }
-            for lm in plan.landmarks
-        ],
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -76,12 +68,10 @@ def fine_warp_reconstructed_audio(
     settings: Settings | None = None,
     output_name: str = "donor_on_base_fine.wav",
     base_audio_stream_index: int | None = None,
-    break_intervals: list[tuple[float, float]] | None = None,
 ) -> FineWarpResult:
     """Fine-warp reconstructed donor audio to better match a base audio track.
 
-    Landmark-sourced lag field: clear shared onsets as pillars, bounded
-    interpolation (no bridge across structural breaks), inertia hold at ends.
+    Dense onset-envelope lag field with global prior (no zero-gap islands).
     Defaults to base audio stream 0 when ``base_audio_stream_index`` is None.
     """
     cfg = settings or get_settings()
@@ -126,14 +116,17 @@ def fine_warp_reconstructed_audio(
         smooth_seconds=cfg.fine_warp_smooth_seconds,
         confidence_tau=cfg.fine_warp_confidence_tau,
         min_pillar_score=cfg.fine_warp_min_pillar_score,
-        max_interp_gap_seconds=cfg.fine_warp_max_interp_gap_seconds,
-        onset_peak_weight=cfg.fine_warp_onset_peak_weight,
-        extrapolate_seconds=cfg.fine_warp_extrapolate_seconds,
-        landmark_min_prominence=cfg.fine_warp_landmark_min_prominence,
-        break_intervals=break_intervals,
         band_low_hz=cfg.fine_warp_band_low_hz,
         band_high_hz=cfg.fine_warp_band_high_hz,
+        polish_max_lag_seconds=cfg.fine_warp_polish_max_lag_seconds,
     )
+
+    rms_gain = 1.0
+    if cfg.fine_warp_match_rms_to_base:
+        warped, rms_gain = match_rms_gain(warped, base_samples)
+        plan.skipped_notes.append(
+            f"Matched grafted RMS to base (gain={rms_gain:.3f})."
+        )
 
     out_wav = work / output_name
     write_pcm16_wav(out_wav, warped, sample_rate=sample_rate)
@@ -144,8 +137,9 @@ def fine_warp_reconstructed_audio(
     notes = [
         f"knots={len(plan.knots)}",
         f"global_lag={plan.global_lag_seconds:+.3f}s",
-        *plan.skipped_notes[:20],
+        f"rms_gain={rms_gain:.3f}",
     ]
+    notes.extend(list(plan.skipped_notes[:20]))
     logger.info(
         "Fine-warp: %d dense knots (global %+0.3fs) → %s",
         len(plan.knots),
