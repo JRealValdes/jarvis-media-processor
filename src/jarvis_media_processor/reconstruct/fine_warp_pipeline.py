@@ -55,6 +55,15 @@ def _write_plan_json(path: Path, plan: FineWarpPlan) -> None:
         "global_lag_seconds": plan.global_lag_seconds,
         "knots": _knots_as_dicts(plan.knots),
         "skipped_notes": list(plan.skipped_notes),
+        "landmarks": [
+            {
+                "time_seconds": lm.time_seconds,
+                "lag_seconds": lm.lag_seconds,
+                "score": lm.score,
+                "prominence": lm.prominence,
+            }
+            for lm in plan.landmarks
+        ],
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
@@ -67,10 +76,12 @@ def fine_warp_reconstructed_audio(
     settings: Settings | None = None,
     output_name: str = "donor_on_base_fine.wav",
     base_audio_stream_index: int | None = None,
+    break_intervals: list[tuple[float, float]] | None = None,
 ) -> FineWarpResult:
     """Fine-warp reconstructed donor audio to better match a base audio track.
 
-    Dense onset-envelope lag field with global prior (no zero-gap islands).
+    Landmark-sourced lag field: clear shared onsets as pillars, bounded
+    interpolation (no bridge across structural breaks), inertia hold at ends.
     Defaults to base audio stream 0 when ``base_audio_stream_index`` is None.
     """
     cfg = settings or get_settings()
@@ -115,6 +126,11 @@ def fine_warp_reconstructed_audio(
         smooth_seconds=cfg.fine_warp_smooth_seconds,
         confidence_tau=cfg.fine_warp_confidence_tau,
         min_pillar_score=cfg.fine_warp_min_pillar_score,
+        max_interp_gap_seconds=cfg.fine_warp_max_interp_gap_seconds,
+        onset_peak_weight=cfg.fine_warp_onset_peak_weight,
+        extrapolate_seconds=cfg.fine_warp_extrapolate_seconds,
+        landmark_min_prominence=cfg.fine_warp_landmark_min_prominence,
+        break_intervals=break_intervals,
         band_low_hz=cfg.fine_warp_band_low_hz,
         band_high_hz=cfg.fine_warp_band_high_hz,
     )
