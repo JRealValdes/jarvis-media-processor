@@ -236,6 +236,43 @@ def test_visual_first_accepts_speed_despite_conflicting_audio() -> None:
     assert any("Visual-first" in n for n in doc.notes)
 
 
+def test_same_language_audio_skips_downweight_on_fused_path() -> None:
+    """Shared-language match keeps full audio weight on the fused fallback."""
+    # Too few visual pairs → fused escalate path.
+    visual = [
+        TimePair(10.0, 10.0, 1.0, "video_match"),
+        TimePair(20.0, 20.0, 1.0, "video_match"),
+    ]
+    audio = [
+        TimePair(float(t), float(t) - 5.0, 1.0, "audio_landmark")
+        for t in range(10, 200, 10)
+    ]
+    downweighted = estimate_alignment_visual_first(
+        visual,
+        audio,
+        base_duration=220.0,
+        donor_duration=220.0,
+        min_visual_pairs=8,
+        audio_downweight=0.2,
+        same_language_audio=False,
+    )
+    same_lang = estimate_alignment_visual_first(
+        visual,
+        audio,
+        base_duration=220.0,
+        donor_duration=220.0,
+        min_visual_pairs=8,
+        audio_downweight=0.2,
+        same_language_audio=True,
+    )
+    assert downweighted.evidence.get("fusion") == "fused_downweighted_audio"
+    assert same_lang.evidence.get("fusion") == "fused_same_language_audio"
+    assert same_lang.evidence.get("same_language_audio") is True
+    assert any("Same-language match audio" in n for n in same_lang.notes)
+    assert same_lang.global_offset_seconds is not None
+    assert abs(same_lang.global_offset_seconds - (-5.0)) < 0.25
+
+
 def test_weak_audio_does_not_replace_strong_visual_offset() -> None:
     visual = [
         TimePair(float(t), float(t) - 8.0, 1.0, "video_shot_anchor")

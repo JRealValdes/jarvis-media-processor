@@ -125,7 +125,7 @@ uv run jmp fine-warp path/to/base.mkv .jmp/job/reconstruct/donor_on_base.wav -w 
 uv run jmp mux path/to/base.mkv .jmp/job/fine-warp/donor_on_base_fine.wav -o out.mkv
 ```
 
-`fine-warp` runs **by default** in `jmp job` / `batch` / `schedule` (disable with `--skip-fine-warp`). It corrects residual lip-sync after reconstruct by comparing the reconstructed WAV to **base audio track 0**, building a dense residual lag field from band-limited **onset** envelopes (not dialogue landmark snapping), keeping high-confidence “pillars”, and interpolating elsewhere. Design notes and failure playbook: [docs/fine-warp.md](docs/fine-warp.md).
+`fine-warp` runs **by default** in `jmp job` / `batch` / `schedule` (disable with `--skip-fine-warp`). It corrects residual lip-sync after reconstruct by comparing the reconstructed WAV to the chosen **base reference audio** (default: first audio stream / track 0; override with `--base-audio-language` / `--base-audio-stream`), building a dense residual lag field from band-limited **onset** envelopes (not dialogue landmark snapping), keeping high-confidence “pillars”, and interpolating elsewhere. Design notes and failure playbook: [docs/fine-warp.md](docs/fine-warp.md).
 
 ### Standalone jobs
 
@@ -134,6 +134,9 @@ Submit a full graft as a persisted job (status under `JMP_WORK_DIR/jobs/`):
 ```bash
 uv run jmp job submit path/to/base.mkv path/to/donor.mkv -o out.mkv
 uv run jmp job submit path/to/base.mkv path/to/donor.mkv -o out.mkv --no-optimize
+# Match on a shared language (e.g. eng) while grafting another (e.g. spa):
+uv run jmp job submit path/to/base.mkv path/to/donor.mkv -o out.mkv \
+  --base-audio-language eng --donor-match-language eng --donor-audio-language spa
 uv run jmp job status <job-id>
 uv run jmp job list
 uv run jmp job cancel <job-id>

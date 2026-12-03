@@ -54,6 +54,14 @@ class JobParams(BaseModel):
     optimize_after_mux: bool | None = None
     donor_language: str = "spa"
     donor_title: str = "Spanish (reconstructed)"
+    # Match / graft audio selection (language tags or 0-based audio indices).
+    # Defaults preserve first-audio behavior. Index overrides language when set.
+    base_audio_language: str | None = None
+    base_audio_stream: int | None = None
+    donor_match_language: str | None = None
+    donor_match_stream: int | None = None
+    donor_audio_language: str | None = None
+    donor_audio_stream: int | None = None
     idempotency_key: str | None = None
 
 

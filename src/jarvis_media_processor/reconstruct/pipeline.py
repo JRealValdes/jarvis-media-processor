@@ -45,6 +45,7 @@ def reconstruct_donor_audio(
     require_reliable: bool = False,
     crossfade_seconds: float = 0.01,
     audio_stream_index: int | None = None,
+    base_audio_stream_index: int | None = None,
 ) -> ReconstructionResult:
     """Extract donor audio and render it onto a base-duration timeline.
 
@@ -59,7 +60,9 @@ def reconstruct_donor_audio(
         min_segment_seconds: Ignore tiny alignment segments.
         require_reliable: Only use ``reliable`` segments when True.
         crossfade_seconds: Edge fade to reduce clicks.
-        audio_stream_index: Optional donor audio stream selector.
+        audio_stream_index: Optional donor audio stream selector (graft track).
+        base_audio_stream_index: Optional base audio stream for missing-base fill
+            (defaults to first audio when ``None``).
 
     Returns:
         ``ReconstructionResult`` with output WAV path and placement map.
@@ -99,6 +102,7 @@ def reconstruct_donor_audio(
     filled = 0
     base_path = alignment.base_path
     min_fill = float(cfg.alignment_missing_base_fill_seconds)
+    base_fill_index = 0 if base_audio_stream_index is None else base_audio_stream_index
     if base_path is not None and Path(base_path).is_file() and alignment.missing_base_intervals:
         base_wav = work / "base_track0.wav"
         extract_donor_wav(
@@ -107,7 +111,7 @@ def reconstruct_donor_audio(
             settings=cfg,
             sample_rate=sample_rate,
             channels=1 if channels == 1 else channels,
-            audio_stream_index=0,
+            audio_stream_index=base_fill_index,
         )
         base_samples, _ = read_pcm16_wav(base_wav, mix_to_mono=(channels == 1))
         before = canvas.copy()

@@ -125,6 +125,7 @@ def detect_alignment_from_artifacts(
     min_visual_pairs: int = 8,
     visual_min_inlier_ratio: float = 0.55,
     audio_downweight: float = 0.2,
+    same_language_audio: bool = False,
     speed_min: float = 0.85,
     speed_max: float = 1.2,
     audio_refine_window_seconds: float = 2.0,
@@ -160,6 +161,7 @@ def detect_alignment_from_artifacts(
             min_visual_pairs=min_visual_pairs,
             visual_min_inlier_ratio=visual_min_inlier_ratio,
             audio_downweight=audio_downweight,
+            same_language_audio=same_language_audio,
             speed_min=speed_min,
             speed_max=speed_max,
             donor_exclude=excluded or None,
@@ -402,6 +404,9 @@ def detect_alignment(
     *,
     settings: Settings | None = None,
     use_video: bool = True,
+    base_audio_stream_index: int | None = None,
+    donor_match_stream_index: int | None = None,
+    same_language_audio: bool = False,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
 
@@ -411,6 +416,10 @@ def detect_alignment(
         workspace: Working directory for intermediate artifacts.
         settings: Optional settings override.
         use_video: If True, also gather visual match evidence when possible.
+        base_audio_stream_index: Optional base audio stream for match analysis.
+        donor_match_stream_index: Optional donor audio stream for match analysis
+            (may differ from the graft/reconstruct stream).
+        same_language_audio: When True, do not downweight audio landmarks vs visual.
 
     Returns:
         ``AlignmentDocument`` written under ``workspace``.
@@ -421,8 +430,20 @@ def detect_alignment(
     work = Path(workspace)
     work.mkdir(parents=True, exist_ok=True)
 
-    base_audio = analyze_media_audio(base, work / "audio_base", role="base", settings=cfg)
-    donor_audio = analyze_media_audio(donor, work / "audio_donor", role="donor", settings=cfg)
+    base_audio = analyze_media_audio(
+        base,
+        work / "audio_base",
+        role="base",
+        settings=cfg,
+        audio_stream_index=base_audio_stream_index,
+    )
+    donor_audio = analyze_media_audio(
+        donor,
+        work / "audio_donor",
+        role="donor",
+        settings=cfg,
+        audio_stream_index=donor_match_stream_index,
+    )
 
     visual_matches: list[FrameCorrespondence] = []
     activity_pairs: list[TimePair] = []
@@ -492,6 +513,7 @@ def detect_alignment(
         min_visual_pairs=cfg.alignment_visual_min_pairs,
         visual_min_inlier_ratio=cfg.alignment_visual_min_inlier_ratio,
         audio_downweight=cfg.alignment_audio_downweight,
+        same_language_audio=same_language_audio,
         speed_min=cfg.alignment_speed_min,
         speed_max=cfg.alignment_speed_max,
         audio_refine_window_seconds=cfg.alignment_audio_refine_window_seconds,

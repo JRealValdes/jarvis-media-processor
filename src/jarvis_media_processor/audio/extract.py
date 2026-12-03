@@ -38,6 +38,7 @@ def build_extract_command(
     *,
     sample_rate: int,
     channels: int,
+    audio_stream_index: int | None = None,
 ) -> list[str]:
     """Build an FFmpeg command that extracts PCM WAV for analysis.
 
@@ -47,11 +48,12 @@ def build_extract_command(
         destination: Output WAV path.
         sample_rate: Target sample rate.
         channels: Target channel count (typically 1 for analysis).
+        audio_stream_index: Optional 0-based audio stream among audio streams.
 
     Returns:
         Argument list for ``subprocess``.
     """
-    return [
+    cmd = [
         ffmpeg,
         "-y",
         "-hide_banner",
@@ -60,14 +62,21 @@ def build_extract_command(
         "-i",
         str(source),
         "-vn",
-        "-ac",
-        str(channels),
-        "-ar",
-        str(sample_rate),
-        "-c:a",
-        "pcm_s16le",
-        str(destination),
     ]
+    if audio_stream_index is not None:
+        cmd.extend(["-map", f"0:a:{audio_stream_index}"])
+    cmd.extend(
+        [
+            "-ac",
+            str(channels),
+            "-ar",
+            str(sample_rate),
+            "-c:a",
+            "pcm_s16le",
+            str(destination),
+        ]
+    )
+    return cmd
 
 
 def extract_analysis_wav(
@@ -77,6 +86,7 @@ def extract_analysis_wav(
     settings: Settings | None = None,
     sample_rate: int | None = None,
     channels: int | None = None,
+    audio_stream_index: int | None = None,
 ) -> Path:
     """Extract mono/stereo PCM WAV from ``source`` into ``destination``.
 
@@ -88,6 +98,7 @@ def extract_analysis_wav(
         settings: Optional settings override.
         sample_rate: Override ``JMP_AUDIO_ANALYSIS_SAMPLE_RATE``.
         channels: Override ``JMP_AUDIO_ANALYSIS_CHANNELS``.
+        audio_stream_index: Optional 0-based audio stream among audio streams.
 
     Returns:
         Resolved destination path.
@@ -108,7 +119,14 @@ def extract_analysis_wav(
     rate = sample_rate if sample_rate is not None else cfg.audio_analysis_sample_rate
     ch = channels if channels is not None else cfg.audio_analysis_channels
     ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
-    cmd = build_extract_command(ffmpeg, src, dst, sample_rate=rate, channels=ch)
+    cmd = build_extract_command(
+        ffmpeg,
+        src,
+        dst,
+        sample_rate=rate,
+        channels=ch,
+        audio_stream_index=audio_stream_index,
+    )
     logger.debug("Extracting analysis audio: %s", " ".join(cmd))
 
     completed = subprocess.run(

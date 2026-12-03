@@ -72,12 +72,54 @@ def job_submit(
     ] = False,
     donor_language: Annotated[
         str,
-        typer.Option("--donor-language", help="Language tag for donor track."),
+        typer.Option("--donor-language", help="Mux language tag for grafted track."),
     ] = "spa",
     donor_title: Annotated[
         str,
         typer.Option("--donor-title", help="Track title for donor audio."),
     ] = "Spanish (reconstructed)",
+    base_audio_language: Annotated[
+        str | None,
+        typer.Option(
+            "--base-audio-language",
+            help="Base audio language for match / fine-warp / gap fill (e.g. eng).",
+        ),
+    ] = None,
+    base_audio_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--base-audio-stream",
+            help="Base 0-based audio stream index (overrides --base-audio-language).",
+        ),
+    ] = None,
+    donor_match_language: Annotated[
+        str | None,
+        typer.Option(
+            "--donor-match-language",
+            help="Donor audio language used for alignment match (e.g. eng).",
+        ),
+    ] = None,
+    donor_match_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--donor-match-stream",
+            help="Donor 0-based match stream index (overrides --donor-match-language).",
+        ),
+    ] = None,
+    donor_audio_language: Annotated[
+        str | None,
+        typer.Option(
+            "--donor-audio-language",
+            help="Donor audio language to reconstruct/graft (e.g. spa).",
+        ),
+    ] = None,
+    donor_audio_stream: Annotated[
+        int | None,
+        typer.Option(
+            "--donor-audio-stream",
+            help="Donor 0-based graft stream index (overrides --donor-audio-language).",
+        ),
+    ] = None,
 ) -> None:
     """Submit a graft job and run it in-process (status persisted on disk)."""
     settings = get_settings()
@@ -91,6 +133,12 @@ def job_submit(
             optimize_after_mux=False if no_optimize else None,
             donor_language=donor_language,
             donor_title=donor_title,
+            base_audio_language=base_audio_language,
+            base_audio_stream=base_audio_stream,
+            donor_match_language=donor_match_language,
+            donor_match_stream=donor_match_stream,
+            donor_audio_language=donor_audio_language,
+            donor_audio_stream=donor_audio_stream,
             idempotency_key=idempotency_key,
             auto_idempotency=not no_auto_idempotency,
             cleanup_workspace_on_success=cleanup or None,

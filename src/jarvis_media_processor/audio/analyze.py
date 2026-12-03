@@ -21,6 +21,7 @@ def analyze_media_audio(
     role: str | None = None,
     settings: Settings | None = None,
     keep_wav: bool = True,
+    audio_stream_index: int | None = None,
 ) -> AudioAnalysisArtifact:
     """Extract analysis audio from ``source`` and compute acoustic landmarks.
 
@@ -30,6 +31,7 @@ def analyze_media_audio(
         role: Optional ``base`` / ``donor`` label.
         settings: Optional settings override.
         keep_wav: If False, delete the extracted WAV after analysis.
+        audio_stream_index: Optional 0-based audio stream among audio streams.
 
     Returns:
         Serializable ``AudioAnalysisArtifact``.
@@ -43,7 +45,12 @@ def analyze_media_audio(
     role_suffix = f"_{role}" if role else ""
     wav_path = work / f"{stem}{role_suffix}_analysis.wav"
 
-    extract_analysis_wav(src, wav_path, settings=cfg)
+    extract_analysis_wav(
+        src,
+        wav_path,
+        settings=cfg,
+        audio_stream_index=audio_stream_index,
+    )
     samples, sample_rate = read_pcm16_wav(wav_path)
     landmarks, envelope, hop = detect_energy_landmarks(
         samples,
