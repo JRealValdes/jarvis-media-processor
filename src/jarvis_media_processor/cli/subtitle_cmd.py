@@ -9,14 +9,16 @@ import typer
 
 from jarvis_media_processor.audio import FFmpegNotFoundError
 from jarvis_media_processor.config import get_settings
-from jarvis_media_processor.media import MediaFileNotFoundError
+from jarvis_media_processor.media import AudioStreamSelectError, MediaFileNotFoundError
 from jarvis_media_processor.output import OutputPathError, SubtitleSpecError
 from jarvis_media_processor.subtitles import (
+    SubtitleMode,
+    SubtitleSource,
     SubtitleStreamSelectError,
     SubtitleTranslateError,
-    is_video_path,
-    iter_video_files,
+    resolve_mode,
     translate_media_subtitles,
+    translate_series_folder,
 )
 
 subtitle_app = typer.Typer(
@@ -26,19 +28,12 @@ subtitle_app = typer.Typer(
 )
 
 
-def _echo_result(label: str, output_srt: Path, output_media: Path | None) -> None:
-    if output_media is not None:
-        typer.echo(f"{label}: {output_srt} → {output_media}")
-    else:
-        typer.echo(f"{label}: {output_srt}")
-
-
 @subtitle_app.command("translate")
 def subtitle_translate_command(
     input_path: Annotated[
         Path,
         typer.Argument(
-            help="Video file, .srt file, or folder of videos (non-recursive).",
+            help="Video file, .srt file, or season folder of videos (non-recursive).",
         ),
     ],
     output: Annotated[
@@ -47,23 +42,40 @@ def subtitle_translate_command(
             "--output",
             "-o",
             help=(
-                "Output media path (single video) or output directory "
-                "(folder batch / when the path is an existing directory)."
+                "Optional alternate output media/dir. Default is in-place remux "
+                "(same filename) when muxing."
             ),
         ),
     ] = None,
+    mode: Annotated[
+        SubtitleMode,
+        typer.Option(
+            "--mode",
+            help="movie=one file; series=folder with shared glossary; auto=detect.",
+        ),
+    ] = SubtitleMode.AUTO,
+    source: Annotated[
+        SubtitleSource,
+        typer.Option(
+            "--source",
+            help=(
+                "English text source: auto (text softsub, else Whisper on eng audio), "
+                "track (require text softsub), whisper, or srt (--source-srt)."
+            ),
+        ),
+    ] = SubtitleSource.AUTO,
     source_srt: Annotated[
         Path | None,
         typer.Option(
             "--source-srt",
-            help="Use this English .srt instead of extracting from the video.",
+            help="External English .srt (implies text source; movie mode only).",
         ),
     ] = None,
     source_language: Annotated[
         str | None,
         typer.Option(
             "--source-language",
-            help="Language tag of the softsub to extract (default: eng).",
+            help="Language tag for softsub/audio extraction (default: eng).",
         ),
     ] = "eng",
     stream_index: Annotated[
@@ -77,7 +89,7 @@ def subtitle_translate_command(
         Path | None,
         typer.Option(
             "--srt-out",
-            help="Path for the Spanish .srt (default: derived from the source stem).",
+            help="Path for the Spanish .srt (default: under work dir / beside source).",
         ),
     ] = None,
     no_mux: Annotated[
@@ -87,6 +99,16 @@ def subtitle_translate_command(
             help="Only write the Spanish .srt; do not remux into a video.",
         ),
     ] = False,
+    in_place: Annotated[
+        bool | None,
+        typer.Option(
+            "--in-place/--no-in-place",
+            help=(
+                "Replace each source video with a remux that adds the Spanish softsub "
+                "(default: on when --output is omitted)."
+            ),
+        ),
+    ] = None,
     no_copy_base_subtitles: Annotated[
         bool,
         typer.Option(
@@ -124,63 +146,89 @@ def subtitle_translate_command(
         ),
     ] = False,
 ) -> None:
-    """Translate English subtitles to Spanish and optionally mux as softsubs."""
+    """Translate English subtitles to Spanish and mux as softsubs (movie or series)."""
     settings = get_settings()
     build_glossary = False if no_glossary else None
+    resolved = resolve_mode(input_path, mode)
+    mux = not no_mux
+
+    # Explicit -o disables in-place unless the user also passed --in-place.
+    effective_in_place = in_place
+    if output is not None and in_place is None:
+        effective_in_place = False
+    elif output is None and in_place is None:
+        effective_in_place = settings.subtitle_in_place_default
 
     try:
-        if input_path.is_dir():
+        if resolved is SubtitleMode.SERIES:
+            if not input_path.is_dir():
+                typer.echo("Series mode requires a folder of videos.", err=True)
+                raise typer.Exit(code=1)
             if source_srt is not None:
-                typer.echo("--source-srt is not supported with a folder input.", err=True)
+                typer.echo("--source-srt is not supported in series mode.", err=True)
                 raise typer.Exit(code=1)
-            videos = iter_video_files(input_path)
-            if not videos:
-                typer.echo(f"No video files found in {input_path}", err=True)
+            if output is not None and output.exists() and not output.is_dir():
+                typer.echo("In series mode, --output must be a directory.", err=True)
                 raise typer.Exit(code=1)
-            if output is not None and is_video_path(output):
-                typer.echo(
-                    "When input is a folder, --output must be a directory.",
-                    err=True,
-                )
-                raise typer.Exit(code=1)
-            folder_out = output if output is not None else input_path
-            folder_out.mkdir(parents=True, exist_ok=True)
-            for video in videos:
-                result = translate_media_subtitles(
-                    video,
-                    settings=settings,
-                    source_language=source_language,
-                    stream_index=stream_index,
-                    output_dir=folder_out,
-                    mux=not no_mux,
-                    copy_base_subtitles=not no_copy_base_subtitles,
-                    target_language=target_language,
-                    target_title=target_title,
-                    glossary_path=glossary,
-                    glossary_out=glossary_out,
-                    build_glossary=build_glossary,
-                )
-                _echo_result(video.name, result.output_srt, result.output_media)
+
+            batch = translate_series_folder(
+                input_path,
+                settings=settings,
+                source=source,
+                source_language=source_language,
+                stream_index=stream_index,
+                output_dir=output,
+                mux=mux,
+                in_place=effective_in_place,
+                copy_base_subtitles=not no_copy_base_subtitles,
+                target_language=target_language,
+                target_title=target_title,
+                glossary_path=glossary,
+                glossary_out=glossary_out,
+                build_glossary=build_glossary,
+            )
+            typer.echo(
+                f"Series glossary ({len(batch.glossary)} terms): {batch.glossary_path}"
+            )
+            for ep in batch.episodes:
+                label = ep.media.name if ep.media is not None else ep.source_srt.name
+                dest = ep.output_media or ep.output_srt
+                typer.echo(f"{label} [{ep.source_kind}] → {dest}")
             return
 
-        single_out_dir: Path | None = None
+        # Movie / single SRT
+        if input_path.is_dir():
+            typer.echo(
+                "Input is a folder; use --mode series (or auto) for season batches.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+
+        out_dir: Path | None = None
         out_media = output
         if output is not None and output.exists() and output.is_dir():
-            single_out_dir = output
+            out_dir = output
             out_media = None
 
-        want_mux = (not no_mux) and is_video_path(input_path)
+        want_mux = mux and (
+            input_path.suffix.lower() != ".srt" or source_srt is not None
+        )
+        # Pure SRT input cannot mux.
+        if input_path.suffix.lower() == ".srt":
+            want_mux = False
 
         result = translate_media_subtitles(
             input_path,
             settings=settings,
+            source=source if source_srt is None else SubtitleSource.SRT,
             source_srt=source_srt,
             source_language=source_language,
             stream_index=stream_index,
             output_srt=srt_out,
-            output_media=out_media if single_out_dir is None else None,
-            output_dir=single_out_dir,
+            output_media=out_media if out_dir is None else None,
+            output_dir=out_dir,
             mux=want_mux,
+            in_place=effective_in_place,
             copy_base_subtitles=not no_copy_base_subtitles,
             target_language=target_language,
             target_title=target_title,
@@ -194,6 +242,7 @@ def subtitle_translate_command(
         SubtitleSpecError,
         SubtitleStreamSelectError,
         SubtitleTranslateError,
+        AudioStreamSelectError,
         FFmpegNotFoundError,
         FileNotFoundError,
         NotADirectoryError,
@@ -204,4 +253,5 @@ def subtitle_translate_command(
         raise typer.Exit(code=1) from exc
 
     label = input_path.name
-    _echo_result(label, result.output_srt, result.output_media)
+    dest = result.output_media or result.output_srt
+    typer.echo(f"{label} [{result.source_kind}] → {dest}")

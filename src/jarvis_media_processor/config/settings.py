@@ -490,6 +490,20 @@ class Settings(BaseSettings):
         default=True,
         description="Run a glossary/proper-noun pass before translating chunks.",
     )
+    subtitle_whisper_model: str = Field(
+        default="whisper-1",
+        description=(
+            "OpenAI transcription model used when English softsubs are bitmap-only "
+            "(PGS) and source mode falls back to Whisper on the English audio track."
+        ),
+    )
+    subtitle_in_place_default: bool = Field(
+        default=True,
+        description=(
+            "When muxing without an explicit --output path, replace the source "
+            "media in place (temp remux + atomic replace)."
+        ),
+    )
 
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(

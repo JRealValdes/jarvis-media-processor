@@ -272,6 +272,7 @@ def translate_srt_file(
     settings: Settings | None = None,
     client: TranslatorClient | None = None,
     glossary_path: Path | str | None = None,
+    glossary: dict[str, str] | None = None,
     glossary_out: Path | str | None = None,
     build_glossary: bool | None = None,
 ) -> TranslateResult:
@@ -292,7 +293,7 @@ def translate_srt_file(
             temperature=cfg.subtitle_translate_temperature,
         )
 
-    seed_glossary = load_glossary_file(glossary_path)
+    seed_glossary = merge_glossaries(load_glossary_file(glossary_path), glossary or {})
     do_glossary = (
         cfg.subtitle_glossary_enabled if build_glossary is None else build_glossary
     )

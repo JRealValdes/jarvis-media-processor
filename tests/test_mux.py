@@ -161,6 +161,19 @@ def test_build_remux_softsubs_requires_tracks() -> None:
         )
 
 
+def test_remux_softsubs_in_place_requires_temp_not_source(tmp_path: Path) -> None:
+    """In-place uses a sibling temp path (validated not equal to the source)."""
+    from jarvis_media_processor.output.mux import validate_output_path
+
+    base = tmp_path / "episode.mkv"
+    base.write_bytes(b"x")
+    tmp = base.with_name(f".{base.name}.jmp-tmp{base.suffix}")
+    out = validate_output_path(tmp, base)
+    assert out == tmp.resolve()
+    with pytest.raises(OutputPathError):
+        validate_output_path(base, base)
+
+
 def _write_tiny_srt(path: Path, text: str = "Hello") -> None:
     path.write_text(
         "1\n00:00:00,000 --> 00:00:00,400\n" + text + "\n",

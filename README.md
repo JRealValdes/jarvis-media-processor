@@ -193,24 +193,26 @@ Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
 
 ### Subtitle translate (EN→ES)
 
-Translate English softsubs to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
+Translate English dialogue to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). **Default remux is in-place** (same filename via temp replace). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
+
+**Sources:** text softsub when present; if the file only has bitmap/PGS Eng subs, `--source auto` falls back to Whisper on the English audio track (same API key).
 
 ```bash
-# Extract eng softsub from the video, translate, remux spa track (keeps existing subs)
-uv run jmp subtitle translate path/to/episode.mkv -o path/to/episode.spa-subs.mkv
+# Movie: in-place (adds spa softsub to the same file)
+uv run jmp subtitle translate path/to/movie.mkv --mode movie
 
-# Folder of episodes (non-recursive)
-uv run jmp subtitle translate path/to/season/ -o path/to/out/
+# Series/season folder: shared glossary across episodes, in-place remux each file
+uv run jmp subtitle translate path/to/season/ --mode series
 
 # External English SRT only (no mux)
 uv run jmp subtitle translate path/to/en.srt --srt-out path/to/es.srt --no-mux
 
-# Seed / export a series glossary
-uv run jmp subtitle translate episode.mkv -o out.mkv \
-  --glossary series-glossary.json --glossary-out series-glossary.json
+# Force Whisper / keep a glossary for the next season
+uv run jmp subtitle translate path/to/season/ --mode series --source whisper \
+  --glossary-out season-glossary.json
 ```
 
-Chunk sizes: `JMP_SUBTITLE_CHUNK_MIN_CUES` / `JMP_SUBTITLE_CHUNK_MAX_CUES`. Model: `JMP_SUBTITLE_TRANSLATE_MODEL`.
+Chunk sizes: `JMP_SUBTITLE_CHUNK_MIN_CUES` / `JMP_SUBTITLE_CHUNK_MAX_CUES`. Model: `JMP_SUBTITLE_TRANSLATE_MODEL`. Whisper model: `JMP_SUBTITLE_WHISPER_MODEL`.
 
 ### Mux
 

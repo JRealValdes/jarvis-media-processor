@@ -38,6 +38,19 @@ def is_text_subtitle_codec(codec_name: str | None) -> bool:
     return codec_name.strip().lower() in _TEXT_SUBTITLE_CODECS
 
 
+def has_text_subtitle(
+    info: MediaInfo,
+    *,
+    language: str | None = None,
+) -> bool:
+    """True when a text softsub matching ``language`` (or any text track) exists."""
+    try:
+        resolve_subtitle_stream_index(info, language=language, stream_index=None)
+    except SubtitleStreamSelectError:
+        return False
+    return True
+
+
 def resolve_subtitle_stream_index(
     info: MediaInfo,
     *,

@@ -348,23 +348,26 @@ def build_remux_softsubs_command(
 
 def remux_softsubs(
     base_path: Path | str,
-    output_path: Path | str,
+    output_path: Path | str | None = None,
     *,
     subtitles: list[SubtitleTrack],
     settings: Settings | None = None,
     copy_base_subtitles: bool = True,
+    in_place: bool = False,
 ) -> Path:
     """Stream-copy ``base`` into ``output`` and append soft subtitle tracks.
 
     Args:
-        base_path: Source media (never modified).
-        output_path: Destination MKV/MP4 (must not equal any input).
+        base_path: Source media.
+        output_path: Destination path. Required unless ``in_place`` is True.
         subtitles: External soft subtitle tracks to append.
         settings: Optional settings.
         copy_base_subtitles: When True, also map existing subtitle streams.
+        in_place: When True, remux via a temp file in the same directory and
+            replace ``base`` (same path/name). Ignores ``output_path``.
 
     Returns:
-        Resolved output path.
+        Resolved output path (the original path when ``in_place``).
     """
     cfg = settings or get_settings()
     base = Path(base_path)
@@ -380,7 +383,16 @@ def remux_softsubs(
         if not track.language:
             raise SubtitleSpecError(f"Subtitle language is required for {track.path}")
 
-    out = validate_output_path(Path(output_path), base, *[t.path for t in tracks])
+    if in_place:
+        tmp = base.with_name(f".{base.name}.jmp-tmp{base.suffix}")
+        if tmp.exists():
+            tmp.unlink()
+        out = validate_output_path(tmp, base, *[t.path for t in tracks])
+    else:
+        if output_path is None:
+            raise OutputPathError("output_path is required unless in_place=True")
+        out = validate_output_path(Path(output_path), base, *[t.path for t in tracks])
+
     ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
     info = inspect_media(base, settings=cfg)
     base_subtitle_count = sum(1 for s in info.streams if s.kind == StreamKind.SUBTITLE)
@@ -403,6 +415,13 @@ def remux_softsubs(
         errors="replace",
     )
     if completed.returncode != 0:
+        if in_place and out.exists():
+            out.unlink(missing_ok=True)
         stderr = (completed.stderr or "").strip()
         raise RuntimeError(f"FFmpeg remux softsubs failed: {stderr}")
+
+    if in_place:
+        # Atomic replace on the same path so the "output" is the original file.
+        out.replace(base)
+        return base.resolve()
     return out
