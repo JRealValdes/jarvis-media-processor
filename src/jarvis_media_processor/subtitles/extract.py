@@ -45,6 +45,7 @@ def extract_subtitle_srt(
     *,
     settings: Settings | None = None,
     language: str | None = "eng",
+    title_prefer: str | None = "dialogue",
     stream_index: int | None = None,
 ) -> Path:
     """Extract a text softsub track from ``source`` into ``destination`` (.srt).
@@ -55,6 +56,8 @@ def extract_subtitle_srt(
         settings: Optional settings.
         language: Preferred language tag (default ``eng``). Ignored when
             ``stream_index`` is set. Pass ``None`` to auto-pick a sole text track.
+        title_prefer: When several text tracks share ``language``, prefer a
+            title containing this string (default ``dialogue``).
         stream_index: Explicit 0-based index among subtitle streams.
 
     Returns:
@@ -68,9 +71,15 @@ def extract_subtitle_srt(
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     info = inspect_media(source, settings=cfg)
+    prefer = (
+        title_prefer
+        if title_prefer is not None
+        else getattr(cfg, "subtitle_pgs_title_prefer", "dialogue")
+    )
     sub_index = resolve_subtitle_stream_index(
         info,
         language=language,
+        title_prefer=prefer,
         stream_index=stream_index,
     )
     ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
