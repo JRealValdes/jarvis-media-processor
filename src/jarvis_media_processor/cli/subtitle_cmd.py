@@ -59,11 +59,21 @@ def subtitle_translate_command(
         typer.Option(
             "--source",
             help=(
-                "English text source: auto (text softsub, else Whisper on eng audio), "
-                "track (require text softsub), whisper, or srt (--source-srt)."
+                "English text source: auto (text softsub → PGS OCR → Whisper), "
+                "track, pgs, whisper, or srt (--source-srt)."
             ),
         ),
     ] = SubtitleSource.AUTO,
+    pgs_title_prefer: Annotated[
+        str,
+        typer.Option(
+            "--pgs-title-prefer",
+            help=(
+                "When multiple Eng PGS tracks exist, prefer the title containing "
+                "this text (default: dialogue)."
+            ),
+        ),
+    ] = "dialogue",
     source_srt: Annotated[
         Path | None,
         typer.Option(
@@ -177,6 +187,7 @@ def subtitle_translate_command(
                 source=source,
                 source_language=source_language,
                 stream_index=stream_index,
+                pgs_title_prefer=pgs_title_prefer,
                 output_dir=output,
                 mux=mux,
                 in_place=effective_in_place,
@@ -224,6 +235,7 @@ def subtitle_translate_command(
             source_srt=source_srt,
             source_language=source_language,
             stream_index=stream_index,
+            pgs_title_prefer=pgs_title_prefer,
             output_srt=srt_out,
             output_media=out_media if out_dir is None else None,
             output_dir=out_dir,

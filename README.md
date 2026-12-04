@@ -195,24 +195,25 @@ Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
 
 Translate English dialogue to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). **Default remux is in-place** (same filename via temp replace). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
 
-**Sources:** text softsub when present; if the file only has bitmap/PGS Eng subs, `--source auto` falls back to Whisper on the English audio track (same API key).
+**Sources (auto):** text softsub → **PGS OCR** (local RapidOCR via `pgsrip`, prefers track title containing `Dialogue`) → Whisper on Eng audio (last resort). PGS OCR does **not** use the OpenAI key.
 
 ```bash
 # Movie: in-place (adds spa softsub to the same file)
 uv run jmp subtitle translate path/to/movie.mkv --mode movie
 
-# Series/season folder: shared glossary across episodes, in-place remux each file
-uv run jmp subtitle translate path/to/season/ --mode series
+# Series/season folder: shared glossary, PGS Dialogue OCR, in-place remux
+uv run jmp subtitle translate path/to/season/ --mode series --source auto \
+  --pgs-title-prefer dialogue
 
 # External English SRT only (no mux)
 uv run jmp subtitle translate path/to/en.srt --srt-out path/to/es.srt --no-mux
 
-# Force Whisper / keep a glossary for the next season
-uv run jmp subtitle translate path/to/season/ --mode series --source whisper \
+# Keep a glossary for the next season
+uv run jmp subtitle translate path/to/season/ --mode series \
   --glossary-out season-glossary.json
 ```
 
-Chunk sizes: `JMP_SUBTITLE_CHUNK_MIN_CUES` / `JMP_SUBTITLE_CHUNK_MAX_CUES`. Model: `JMP_SUBTITLE_TRANSLATE_MODEL`. Whisper model: `JMP_SUBTITLE_WHISPER_MODEL`.
+Chunk sizes: `JMP_SUBTITLE_CHUNK_*`. Translate model: `JMP_SUBTITLE_TRANSLATE_MODEL`. PGS title prefer: `JMP_SUBTITLE_PGS_TITLE_PREFER`.
 
 ### Mux
 

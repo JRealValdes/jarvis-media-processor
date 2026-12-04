@@ -21,6 +21,15 @@ _TEXT_SUBTITLE_CODECS = frozenset(
     }
 )
 
+# Blu-ray / UHD bitmap subtitle codecs (need OCR to become SRT).
+_PGS_SUBTITLE_CODECS = frozenset(
+    {
+        "hdmv_pgs_subtitle",
+        "pgssub",
+        "pgs",
+    }
+)
+
 
 class SubtitleStreamSelectError(MediaError):
     """Subtitle stream could not be resolved by language or index."""
@@ -38,6 +47,13 @@ def is_text_subtitle_codec(codec_name: str | None) -> bool:
     return codec_name.strip().lower() in _TEXT_SUBTITLE_CODECS
 
 
+def is_pgs_subtitle_codec(codec_name: str | None) -> bool:
+    """True when the codec is a PGS/bitmap softsub (OCR required)."""
+    if not codec_name:
+        return False
+    return codec_name.strip().lower() in _PGS_SUBTITLE_CODECS
+
+
 def has_text_subtitle(
     info: MediaInfo,
     *,
@@ -49,6 +65,105 @@ def has_text_subtitle(
     except SubtitleStreamSelectError:
         return False
     return True
+
+
+def has_pgs_subtitle(
+    info: MediaInfo,
+    *,
+    language: str | None = None,
+    title_prefer: str | None = "dialogue",
+) -> bool:
+    """True when a PGS softsub can be resolved (optional title preference)."""
+    try:
+        resolve_pgs_subtitle_stream_index(
+            info,
+            language=language,
+            title_prefer=title_prefer,
+            stream_index=None,
+        )
+    except SubtitleStreamSelectError:
+        return False
+    return True
+
+
+def resolve_pgs_subtitle_stream_index(
+    info: MediaInfo,
+    *,
+    language: str | None = None,
+    title_prefer: str | None = "dialogue",
+    stream_index: int | None = None,
+) -> int:
+    """Resolve a 0-based PGS subtitle index for FFmpeg ``0:s:N``.
+
+    Selection rules:
+    - Explicit ``stream_index`` wins (must be PGS).
+    - Among PGS tracks (optionally filtered by ``language``), prefer a track
+      whose title contains ``title_prefer`` (case-insensitive), e.g. ``Dialogue``.
+    - If no title match, require a unique remaining PGS candidate.
+
+    Raises:
+        SubtitleStreamSelectError: Missing / ambiguous / not PGS.
+    """
+    subs = subtitle_streams(info)
+    if stream_index is not None:
+        if stream_index < 0 or stream_index >= len(subs):
+            raise SubtitleStreamSelectError(
+                f"Subtitle stream index {stream_index} out of range "
+                f"(file has {len(subs)} subtitle stream(s)): {info.path}"
+            )
+        stream = subs[stream_index]
+        if not is_pgs_subtitle_codec(stream.codec_name):
+            raise SubtitleStreamSelectError(
+                f"Subtitle stream {stream_index} codec {stream.codec_name!r} "
+                f"is not PGS: {info.path}"
+            )
+        return stream_index
+
+    tag = normalize_language_tag(language)
+    if tag is not None:
+        candidates = [
+            i
+            for i, stream in enumerate(subs)
+            if is_pgs_subtitle_codec(stream.codec_name)
+            and normalize_language_tag(stream.language) == tag
+        ]
+    else:
+        candidates = [
+            i for i, stream in enumerate(subs) if is_pgs_subtitle_codec(stream.codec_name)
+        ]
+
+    if not candidates:
+        available = _available_languages(subs)
+        raise SubtitleStreamSelectError(
+            "No PGS subtitle stream"
+            + (f" with language {tag!r}" if tag else "")
+            + f" in {info.path} (available: {available})"
+        )
+
+    prefer = (title_prefer or "").strip().lower()
+    if prefer:
+        titled = [
+            i
+            for i in candidates
+            if prefer in ((subs[i].title or "").strip().lower())
+        ]
+        if len(titled) == 1:
+            return titled[0]
+        if len(titled) > 1:
+            raise SubtitleStreamSelectError(
+                f"Ambiguous PGS title preference {title_prefer!r}: "
+                f"{len(titled)} matches in {info.path}; pass --stream-index"
+            )
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    titles = [subs[i].title or "?" for i in candidates]
+    raise SubtitleStreamSelectError(
+        f"Ambiguous PGS subtitle streams in {info.path} "
+        f"(titles: {', '.join(titles)}); pass --stream-index or "
+        f"--pgs-title-prefer matching one track"
+    )
 
 
 def resolve_subtitle_stream_index(

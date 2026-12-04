@@ -504,6 +504,13 @@ class Settings(BaseSettings):
             "media in place (temp remux + atomic replace)."
         ),
     )
+    subtitle_pgs_title_prefer: str = Field(
+        default="dialogue",
+        description=(
+            "When multiple Eng PGS tracks exist, prefer the track whose title "
+            "contains this substring (case-insensitive), e.g. Dialogue vs Signs."
+        ),
+    )
 
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(

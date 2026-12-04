@@ -59,3 +59,39 @@ def test_resolve_ambiguous_without_language() -> None:
     )
     with pytest.raises(SubtitleStreamSelectError):
         resolve_subtitle_stream_index(info, language=None)
+
+
+def test_resolve_pgs_prefers_dialogue_title() -> None:
+    from jarvis_media_processor.subtitles.select import resolve_pgs_subtitle_stream_index
+
+    info = _info(
+        StreamInfo(
+            index=3,
+            kind=StreamKind.SUBTITLE,
+            codec_name="hdmv_pgs_subtitle",
+            language="eng",
+            title="Signs / Songs",
+        ),
+        StreamInfo(
+            index=4,
+            kind=StreamKind.SUBTITLE,
+            codec_name="hdmv_pgs_subtitle",
+            language="eng",
+            title="Dialogue",
+        ),
+    )
+    assert resolve_pgs_subtitle_stream_index(info, language="eng", title_prefer="dialogue") == 1
+
+
+def test_build_extract_pgs_command() -> None:
+    from jarvis_media_processor.subtitles.pgs_ocr import build_extract_pgs_command
+
+    cmd = build_extract_pgs_command(
+        "ffmpeg",
+        Path("ep.mkv"),
+        Path("ep.en.sup"),
+        subtitle_stream_index=1,
+    )
+    assert "0:s:1" in cmd
+    assert "copy" in cmd
+    assert str(Path("ep.en.sup")) == cmd[-1]

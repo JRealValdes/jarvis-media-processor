@@ -15,7 +15,8 @@ from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.media.inspect import inspect_media
 from jarvis_media_processor.output.mux import SubtitleTrack, remux_softsubs
 from jarvis_media_processor.subtitles.extract import extract_subtitle_srt
-from jarvis_media_processor.subtitles.select import has_text_subtitle
+from jarvis_media_processor.subtitles.pgs_ocr import english_srt_from_pgs
+from jarvis_media_processor.subtitles.select import has_pgs_subtitle, has_text_subtitle
 from jarvis_media_processor.subtitles.srt import SrtCue, parse_srt_file
 from jarvis_media_processor.subtitles.translate import (
     OpenAITranslator,
@@ -51,6 +52,7 @@ class SubtitleSource(StrEnum):
 
     AUTO = "auto"
     TRACK = "track"
+    PGS = "pgs"
     WHISPER = "whisper"
     SRT = "srt"
 
@@ -149,12 +151,15 @@ def resolve_english_srt(
     source_srt: Path | None = None,
     source_language: str | None = "eng",
     stream_index: int | None = None,
+    pgs_title_prefer: str | None = None,
     work_dir: Path,
     client: TranslatorClient | None = None,
 ) -> tuple[Path, str]:
     """Produce an English ``.srt`` for ``media`` and return ``(path, kind)``.
 
-    ``kind`` is ``srt``, ``track``, or ``whisper``.
+    ``kind`` is ``srt``, ``track``, ``pgs``, or ``whisper``.
+
+    Auto order: text softsub → PGS OCR (title prefer Dialogue) → Whisper audio.
     """
     src = SubtitleSource(source)
     if source_srt is not None:
@@ -168,22 +173,62 @@ def resolve_english_srt(
     dest = work_dir / f"{sanitize_stem(media.stem)}.eng.srt"
     info = inspect_media(media, settings=settings)
     text_ok = has_text_subtitle(info, language=source_language)
+    title_prefer = (
+        settings.subtitle_pgs_title_prefer
+        if pgs_title_prefer is None
+        else pgs_title_prefer
+    )
+    pgs_ok = has_pgs_subtitle(
+        info,
+        language=source_language,
+        title_prefer=title_prefer,
+    )
+
+    if src is SubtitleSource.TRACK:
+        if not text_ok:
+            raise SubtitleTranslateError(
+                f"No text softsub track for language {source_language!r} in {media}. "
+                "Bitmap/PGS-only releases need --source pgs (OCR) or --source whisper."
+            )
+        extract_subtitle_srt(
+            media,
+            dest,
+            settings=settings,
+            language=source_language,
+            stream_index=stream_index,
+        )
+        return dest.resolve(), SubtitleSource.TRACK.value
+
+    if src is SubtitleSource.PGS or (
+        src is SubtitleSource.AUTO and not text_ok and pgs_ok
+    ):
+        if not pgs_ok:
+            raise SubtitleTranslateError(
+                f"No PGS softsub track for language {source_language!r} in {media}."
+            )
+        logger.info(
+            "Using PGS OCR on %s (title prefer %r)",
+            media.name,
+            title_prefer,
+        )
+        english_srt_from_pgs(
+            media,
+            dest,
+            settings=settings,
+            work_dir=work_dir,
+            language=source_language,
+            title_prefer=title_prefer,
+            stream_index=stream_index,
+        )
+        return dest.resolve(), SubtitleSource.PGS.value
 
     use_whisper = src is SubtitleSource.WHISPER or (
-        src is SubtitleSource.AUTO and not text_ok
+        src is SubtitleSource.AUTO and not text_ok and not pgs_ok
     )
-    if src is SubtitleSource.TRACK and not text_ok:
-        raise SubtitleTranslateError(
-            f"No text softsub track for language {source_language!r} in {media}. "
-            "Bitmap/PGS-only releases need --source whisper (English audio) "
-            "or an external --source-srt."
-        )
-
     if use_whisper:
-        # client unused; Whisper uses OpenAI audio API directly.
         _ = client
         logger.info(
-            "No text softsub in %s; using Whisper on %s audio",
+            "No text/PGS softsub in %s; using Whisper on %s audio",
             media.name,
             source_language or "default",
         )
@@ -228,6 +273,7 @@ def translate_media_subtitles(
     source_srt: Path | str | None = None,
     source_language: str | None = "eng",
     stream_index: int | None = None,
+    pgs_title_prefer: str | None = None,
     output_srt: Path | str | None = None,
     output_media: Path | str | None = None,
     output_dir: Path | str | None = None,
@@ -271,6 +317,7 @@ def translate_media_subtitles(
             source_srt=Path(source_srt) if source_srt is not None else None,
             source_language=source_language,
             stream_index=stream_index,
+            pgs_title_prefer=pgs_title_prefer,
             work_dir=work,
             client=translator,
         )
@@ -349,6 +396,7 @@ def translate_series_folder(
     source: SubtitleSource | str = SubtitleSource.AUTO,
     source_language: str | None = "eng",
     stream_index: int | None = None,
+    pgs_title_prefer: str | None = None,
     output_dir: Path | str | None = None,
     mux: bool = True,
     in_place: bool | None = None,
@@ -388,6 +436,7 @@ def translate_series_folder(
             source=source,
             source_language=source_language,
             stream_index=stream_index,
+            pgs_title_prefer=pgs_title_prefer,
             work_dir=work,
             client=translator,
         )
