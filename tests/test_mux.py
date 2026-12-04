@@ -146,7 +146,7 @@ def test_build_remux_softsubs_command_copies_base_and_appends() -> None:
     assert "0:s:0" in cmd and "0:s:1" in cmd
     assert "1:0" in cmd
     assert "-c" in cmd and cmd[cmd.index("-c") + 1] == "copy"
-    assert "-c:s:2" in cmd and cmd[cmd.index("-c:s:2") + 1] == "ass"
+    assert "-c:s:2" in cmd and cmd[cmd.index("-c:s:2") + 1] == "srt"
     assert "-metadata:s:s:2" in cmd
     assert "language=spa" in cmd
     assert "title=Spanish" in cmd
@@ -164,6 +164,40 @@ def test_build_remux_softsubs_requires_tracks() -> None:
             Path("out.mkv"),
             subtitles=[],
         )
+
+
+def test_build_remux_softsubs_mkvmerge_command() -> None:
+    from jarvis_media_processor.output.mux import build_remux_softsubs_mkvmerge_command
+
+    cmd = build_remux_softsubs_mkvmerge_command(
+        "mkvmerge",
+        Path("episode.mkv"),
+        Path("out.mkv"),
+        subtitles=[SubtitleTrack(Path("es.srt"), "spa", "Spanish")],
+        keep_subtitle_track_ids=[3, 4],
+        mark_new_default=True,
+    )
+    assert cmd[0] == "mkvmerge"
+    assert "-o" in cmd and cmd[cmd.index("-o") + 1].endswith("out.mkv")
+    assert "--subtitle-tracks" in cmd and cmd[cmd.index("--subtitle-tracks") + 1] == "3,4"
+    assert "--language" in cmd and "0:spa" in cmd
+    assert "--track-name" in cmd and "0:Spanish" in cmd
+    assert "--default-track-flag" in cmd and "0:1" in cmd
+    assert "--sub-charset" in cmd and "0:UTF-8" in cmd
+    assert str(Path("es.srt")) in cmd
+
+
+def test_mkvmerge_subtitle_track_ids_to_keep_drops_spa() -> None:
+    from jarvis_media_processor.output.mux import mkvmerge_subtitle_track_ids_to_keep
+
+    identify = {
+        "tracks": [
+            {"id": 3, "type": "subtitles", "properties": {"language": "eng"}},
+            {"id": 4, "type": "subtitles", "properties": {"language": "eng"}},
+            {"id": 5, "type": "subtitles", "properties": {"language": "spa"}},
+        ]
+    }
+    assert mkvmerge_subtitle_track_ids_to_keep(identify, drop_languages={"spa"}) == [3, 4]
 
 
 def test_remux_softsubs_in_place_requires_temp_not_source(tmp_path: Path) -> None:

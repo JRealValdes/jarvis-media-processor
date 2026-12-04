@@ -106,6 +106,75 @@ def write_srt_file(path: Path | str, cues: list[SrtCue]) -> Path:
     return out
 
 
+def is_ocr_noise_line(line: str) -> bool:
+    """True when a subtitle line looks like RapidOCR bitmap noise, not dialogue."""
+    s = line.strip()
+    if not s:
+        return False
+    digits = sum(ch.isdigit() for ch in s)
+    letters = sum(ch.isalpha() for ch in s)
+    if digits >= 6:
+        return True
+    if digits >= 3 and letters == 0:
+        return True
+    if len(s) >= 8 and digits >= 2 and letters / max(len(s), 1) < 0.55:
+        return True
+    # Long unbroken alnum token with digits (e.g. R315A0X2876723R72120A6A).
+    if " " not in s and len(s) >= 10 and digits >= 1 and letters >= 1:
+        return True
+    # Long consonant soup without spaces (e.g. Aommcmahmoaann).
+    if " " not in s and letters >= 12 and digits == 0 and letters == len(
+        "".join(ch for ch in s if ch.isalnum())
+    ):
+        vowels = sum(ch.lower() in "aeiouáéíóúü" for ch in s)
+        if vowels / letters < 0.25:
+            return True
+    return False
+
+
+def strip_ocr_noise_lines(text: str) -> str:
+    """Drop OCR noise lines from a cue; keep original text if nothing remains."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    kept = [ln for ln in lines if not is_ocr_noise_line(ln)]
+    if not kept:
+        return text
+    # Preserve intentional blank lines only between kept content — join kept.
+    return "\n".join(kept)
+
+
+def default_srt_sidecar_path(media: Path) -> Path:
+    """``video.mkv`` → ``video.srt`` (VLC auto-load basename)."""
+    return media.with_suffix(".srt")
+
+
+def write_srt_sidecar(
+    media: Path | str,
+    cues: list[SrtCue],
+    *,
+    path: Path | str | None = None,
+) -> Path:
+    """Write a VLC-friendly external SRT beside ``media``.
+
+    Uses UTF-8 BOM and CRLF, which VLC on Windows loads more reliably than
+    embedded SubRip/ASS tracks remuxed with FFmpeg.
+    """
+    media_path = Path(media)
+    out = Path(path) if path is not None else default_srt_sidecar_path(media_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cleaned = [
+        SrtCue(
+            index=c.index,
+            start=c.start,
+            end=c.end,
+            text=strip_ocr_noise_lines(c.text),
+        )
+        for c in cues
+    ]
+    payload = format_srt(cleaned).replace("\n", "\r\n")
+    out.write_bytes(b"\xef\xbb\xbf" + payload.encode("utf-8"))
+    return out.resolve()
+
+
 def restore_cue_linebreaks(source: str, translated: str) -> str:
     """Reintroduce source cue line breaks when the translation collapsed them.
 

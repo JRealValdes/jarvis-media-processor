@@ -17,7 +17,11 @@ from jarvis_media_processor.output.mux import SubtitleTrack, remux_softsubs
 from jarvis_media_processor.subtitles.extract import extract_subtitle_srt
 from jarvis_media_processor.subtitles.pgs_ocr import english_srt_from_pgs
 from jarvis_media_processor.subtitles.select import has_pgs_subtitle, has_text_subtitle
-from jarvis_media_processor.subtitles.srt import SrtCue, parse_srt_file
+from jarvis_media_processor.subtitles.srt import (
+    SrtCue,
+    parse_srt_file,
+    write_srt_sidecar,
+)
 from jarvis_media_processor.subtitles.translate import (
     OpenAITranslator,
     SubtitleTranslateError,
@@ -377,6 +381,12 @@ def translate_media_subtitles(
                 copy_base_subtitles=copy_base_subtitles,
                 in_place=False,
             )
+
+    if media is not None and cfg.subtitle_write_sidecar:
+        sidecar_cues = parse_srt_file(translated.output_srt)
+        sidecar_media = out_media if out_media is not None else media
+        sidecar = write_srt_sidecar(sidecar_media, sidecar_cues)
+        logger.info("Wrote VLC SRT sidecar: %s", sidecar)
 
     return SubtitleTranslateJobResult(
         media=media.resolve() if media is not None else None,

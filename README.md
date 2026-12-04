@@ -195,6 +195,8 @@ Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
 
 Translate English dialogue to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). **Default remux is in-place** (same filename via temp replace). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
 
+Softsub remux prefers **mkvmerge** (MKVToolNix) when available (`JMP_SUBTITLE_REMUX_TOOL=auto`): FFmpeg-embedded text subs often drop cues in VLC, while mkvmerge SubRip UTF-8 displays correctly. Also writes an optional UTF-8 BOM ``.srt`` sidecar (`JMP_SUBTITLE_WRITE_SIDECAR`) as a safety net.
+
 **Sources (auto):** text softsub → **PGS OCR** (local RapidOCR via `pgsrip`, prefers track title containing `Dialogue`) → Whisper on Eng audio (last resort). PGS OCR does **not** use the OpenAI key.
 
 ```bash

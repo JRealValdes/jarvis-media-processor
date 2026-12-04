@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from jarvis_media_processor.audio.extract import resolve_ffmpeg
 from jarvis_media_processor.config import Settings, get_settings
@@ -26,6 +29,10 @@ class OutputPathError(ValueError):
 
 class SubtitleSpecError(ValueError):
     """Subtitle CLI/API specification is invalid."""
+
+
+class MkvmergeNotFoundError(RuntimeError):
+    """mkvmerge (MKVToolNix) is required but was not found."""
 
 
 @dataclass(frozen=True)
@@ -295,6 +302,116 @@ def mux_mkv(
     return out
 
 
+def resolve_mkvmerge(mkvmerge_path: str) -> str:
+    """Resolve ``mkvmerge`` executable path or raise ``MkvmergeNotFoundError``."""
+    candidate = Path(mkvmerge_path)
+    if candidate.is_file():
+        return str(candidate.resolve())
+    found = shutil.which(mkvmerge_path)
+    if found:
+        return found
+    # Common Windows install location when PATH was not refreshed.
+    for guess in (
+        Path(r"C:\Program Files\MKVToolNix\mkvmerge.exe"),
+        Path(r"C:\Program Files (x86)\MKVToolNix\mkvmerge.exe"),
+    ):
+        if guess.is_file():
+            return str(guess)
+    raise MkvmergeNotFoundError(
+        f"mkvmerge not found: {mkvmerge_path!r}. Install MKVToolNix and ensure "
+        "mkvmerge is on PATH, or set JMP_MKVMERGE_PATH."
+    )
+
+
+def mkvmerge_identify(mkvmerge: str, path: Path) -> dict[str, Any]:
+    """Return ``mkvmerge -J`` JSON for ``path``."""
+    completed = subprocess.run(
+        [mkvmerge, "-J", str(path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"mkvmerge identify failed: {(completed.stderr or completed.stdout or '').strip()}"
+        )
+    data = json.loads(completed.stdout)
+    if not isinstance(data, dict):
+        raise RuntimeError("mkvmerge -J did not return a JSON object")
+    return data
+
+
+def mkvmerge_subtitle_track_ids_to_keep(
+    identify: dict[str, Any],
+    *,
+    drop_languages: set[str],
+) -> list[int]:
+    """mkvmerge track ids for subtitle tracks whose language is not dropped."""
+    from jarvis_media_processor.media.audio_select import normalize_language_tag
+
+    keep: list[int] = []
+    for track in identify.get("tracks", []):
+        if not isinstance(track, dict) or track.get("type") != "subtitles":
+            continue
+        props = track.get("properties") or {}
+        if not isinstance(props, dict):
+            props = {}
+        lang = normalize_language_tag(props.get("language"))
+        if lang is not None and lang in drop_languages:
+            continue
+        tid = track.get("id")
+        if isinstance(tid, int):
+            keep.append(tid)
+    return keep
+
+
+def build_remux_softsubs_mkvmerge_command(
+    mkvmerge: str,
+    base: Path,
+    output: Path,
+    *,
+    subtitles: list[SubtitleTrack],
+    keep_subtitle_track_ids: list[int] | None,
+    mark_new_default: bool = True,
+) -> list[str]:
+    """Build mkvmerge argv that copies ``base`` and appends softsubs.
+
+    ``keep_subtitle_track_ids`` are mkvmerge track ids from ``mkvmerge -J``.
+    ``None`` keeps all existing subtitle tracks; ``[]`` drops them all.
+    """
+    tracks = list(subtitles)
+    if not tracks:
+        raise SubtitleSpecError("At least one subtitle track is required for remux")
+
+    cmd: list[str] = [mkvmerge, "-o", str(output)]
+    if keep_subtitle_track_ids is None:
+        pass
+    elif not keep_subtitle_track_ids:
+        cmd.append("--no-subtitles")
+    else:
+        cmd.extend(
+            [
+                "--subtitle-tracks",
+                ",".join(str(i) for i in keep_subtitle_track_ids),
+            ]
+        )
+    cmd.append(str(base))
+
+    default_pending = mark_new_default
+    for track in tracks:
+        cmd.extend(["--language", f"0:{track.language}"])
+        if track.title:
+            cmd.extend(["--track-name", f"0:{track.title}"])
+        cmd.extend(["--default-track-flag", f"0:{1 if default_pending else 0}"])
+        default_pending = False
+        if track.path.suffix.lower() == ".srt":
+            cmd.extend(["--sub-charset", "0:UTF-8"])
+        cmd.append(str(track.path))
+    return cmd
+
+
 def _softsub_encode_codec(path: Path, preferred: str) -> str:
     """Codec for a newly appended softsub input (never a burn-in filter)."""
     suffix = path.suffix.lower()
@@ -317,12 +434,12 @@ def build_remux_softsubs_command(
     copy_base_subtitles: bool = True,
     base_subtitle_indexes: list[int] | None = None,
     default_subtitle_index: int | None = None,
-    text_subtitle_codec: str = "ass",
+    text_subtitle_codec: str = "srt",
 ) -> list[str]:
     """Build FFmpeg argv that stream-copies ``base`` and appends softsubs.
 
     No donor audio. Soft subtitle files are mapped as selectable tracks;
-    never burned into video.
+    never burned into video. Prefer ``remux_softsubs`` with mkvmerge for VLC.
 
     Args:
         base_subtitle_indexes: When copying base softsubs, map only these
@@ -330,7 +447,7 @@ def build_remux_softsubs_command(
         default_subtitle_index: Output subtitle stream index to mark default
             (typically the first newly appended track).
         text_subtitle_codec: Encoder for newly appended ``.srt``/``.vtt``
-            tracks (``ass`` recommended for VLC; ``srt`` or ``copy`` also OK).
+            tracks (``srt``, ``ass``, or ``copy``).
     """
     tracks = list(subtitles)
     if not tracks:
@@ -443,9 +560,6 @@ def remux_softsubs(
             raise OutputPathError("output_path is required unless in_place=True")
         out = validate_output_path(Path(output_path), base, *[t.path for t in tracks])
 
-    ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
-    info = inspect_media(base, settings=cfg)
-    base_subs = [s for s in info.streams if s.kind == StreamKind.SUBTITLE]
     drop = {
         normalize_language_tag(tag)
         for tag in (replace_subtitle_languages or [])
@@ -457,38 +571,89 @@ def remux_softsubs(
         for tag in (normalize_language_tag(t.language) for t in tracks)
         if tag is not None
     )
-    keep_indexes = [
-        i
-        for i, stream in enumerate(base_subs)
-        if normalize_language_tag(stream.language) not in drop
-    ]
-    default_index = (len(keep_indexes) if copy_base_subtitles else 0) if mark_new_default else None
 
-    text_codec = getattr(cfg, "subtitle_softsub_codec", "ass") or "ass"
-    cmd = build_remux_softsubs_command(
-        ffmpeg,
-        base,
-        out,
-        subtitles=tracks,
-        copy_base_subtitles=copy_base_subtitles,
-        base_subtitle_indexes=keep_indexes if copy_base_subtitles else [],
-        default_subtitle_index=default_index,
-        text_subtitle_codec=str(text_codec),
-    )
-    logger.debug("Remuxing softsubs: %s", " ".join(cmd))
-    completed = subprocess.run(
-        cmd,
-        check=False,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if completed.returncode != 0:
-        if in_place and out.exists():
-            out.unlink(missing_ok=True)
-        stderr = (completed.stderr or "").strip()
-        raise RuntimeError(f"FFmpeg remux softsubs failed: {stderr}")
+    tool = (getattr(cfg, "subtitle_remux_tool", None) or "auto").strip().lower()
+    use_mkvmerge = False
+    if tool in {"mkvmerge", "auto"}:
+        try:
+            mkvmerge = resolve_mkvmerge(getattr(cfg, "mkvmerge_path", "mkvmerge") or "mkvmerge")
+            use_mkvmerge = True
+        except MkvmergeNotFoundError:
+            if tool == "mkvmerge":
+                raise
+            logger.warning("mkvmerge not found; falling back to FFmpeg softsub remux")
+    elif tool != "ffmpeg":
+        raise SubtitleSpecError(
+            f"Unknown subtitle remux tool {tool!r}; use auto, mkvmerge, or ffmpeg"
+        )
+
+    if use_mkvmerge:
+        identify = mkvmerge_identify(mkvmerge, base)
+        keep_ids: list[int] | None
+        if not copy_base_subtitles:
+            keep_ids = []
+        else:
+            keep_ids = mkvmerge_subtitle_track_ids_to_keep(identify, drop_languages=drop)
+        cmd = build_remux_softsubs_mkvmerge_command(
+            mkvmerge,
+            base,
+            out,
+            subtitles=tracks,
+            keep_subtitle_track_ids=keep_ids,
+            mark_new_default=mark_new_default,
+        )
+        logger.debug("Remuxing softsubs (mkvmerge): %s", " ".join(cmd))
+        completed = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        # mkvmerge: 0 = ok, 1 = warnings, >=2 = error
+        if completed.returncode >= 2:
+            if in_place and out.exists():
+                out.unlink(missing_ok=True)
+            stderr = (completed.stderr or completed.stdout or "").strip()
+            raise RuntimeError(f"mkvmerge remux softsubs failed: {stderr}")
+    else:
+        ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
+        info = inspect_media(base, settings=cfg)
+        base_subs = [s for s in info.streams if s.kind == StreamKind.SUBTITLE]
+        keep_indexes = [
+            i
+            for i, stream in enumerate(base_subs)
+            if normalize_language_tag(stream.language) not in drop
+        ]
+        default_index = (
+            (len(keep_indexes) if copy_base_subtitles else 0) if mark_new_default else None
+        )
+        text_codec = getattr(cfg, "subtitle_softsub_codec", "srt") or "srt"
+        cmd = build_remux_softsubs_command(
+            ffmpeg,
+            base,
+            out,
+            subtitles=tracks,
+            copy_base_subtitles=copy_base_subtitles,
+            base_subtitle_indexes=keep_indexes if copy_base_subtitles else [],
+            default_subtitle_index=default_index,
+            text_subtitle_codec=str(text_codec),
+        )
+        logger.debug("Remuxing softsubs (ffmpeg): %s", " ".join(cmd))
+        completed = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if completed.returncode != 0:
+            if in_place and out.exists():
+                out.unlink(missing_ok=True)
+            stderr = (completed.stderr or "").strip()
+            raise RuntimeError(f"FFmpeg remux softsubs failed: {stderr}")
 
     if in_place:
         # Atomic replace on the same path so the "output" is the original file.

@@ -42,7 +42,10 @@ from jarvis_media_processor.subtitles.srt import (
     format_srt,
     parse_srt,
     parse_srt_file,
+    default_srt_sidecar_path,
+    strip_ocr_noise_lines,
     write_srt_file,
+    write_srt_sidecar,
 )
 from jarvis_media_processor.subtitles.translate import (
     OpenAITranslator,
@@ -112,5 +115,8 @@ __all__ = [
     "translate_srt_cues",
     "translate_srt_file",
     "write_glossary_file",
+    "default_srt_sidecar_path",
+    "strip_ocr_noise_lines",
     "write_srt_file",
+    "write_srt_sidecar",
 ]
