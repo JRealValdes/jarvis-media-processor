@@ -293,3 +293,116 @@ def mux_mkv(
         stderr = (completed.stderr or "").strip()
         raise RuntimeError(f"FFmpeg mux failed: {stderr}")
     return out
+
+
+def build_remux_softsubs_command(
+    ffmpeg: str,
+    base: Path,
+    output: Path,
+    *,
+    subtitles: list[SubtitleTrack],
+    copy_base_subtitles: bool = True,
+    base_subtitle_count: int = 0,
+) -> list[str]:
+    """Build FFmpeg argv that stream-copies ``base`` and appends softsubs.
+
+    No donor audio. Soft subtitle files are mapped as selectable tracks;
+    never burned into video.
+    """
+    tracks = list(subtitles)
+    if not tracks:
+        raise SubtitleSpecError("At least one subtitle track is required for remux")
+
+    cmd: list[str] = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(base),
+    ]
+    for track in tracks:
+        cmd.extend(["-i", str(track.path)])
+
+    # Copy all non-subtitle base streams; optionally keep existing softsubs.
+    cmd.extend(["-map", "0:v?", "-map", "0:a?"])
+    if copy_base_subtitles:
+        cmd.extend(["-map", "0:s?"])
+    for i, _track in enumerate(tracks):
+        cmd.extend(["-map", f"{i + 1}:0"])
+
+    cmd.extend(["-c", "copy", "-c:s", "copy"])
+    sub_offset = base_subtitle_count if copy_base_subtitles else 0
+    _append_subtitle_metadata(cmd, tracks, subtitle_index_offset=sub_offset)
+
+    if "-vf" in cmd or "-filter_complex" in cmd:
+        raise RuntimeError("Refusing remux command that would filter/burn video")
+    joined = " ".join(cmd)
+    if "subtitles=" in joined or "ass=" in joined:
+        raise RuntimeError("Refusing remux command that would burn subtitles into video")
+
+    cmd.append(str(output))
+    return cmd
+
+
+def remux_softsubs(
+    base_path: Path | str,
+    output_path: Path | str,
+    *,
+    subtitles: list[SubtitleTrack],
+    settings: Settings | None = None,
+    copy_base_subtitles: bool = True,
+) -> Path:
+    """Stream-copy ``base`` into ``output`` and append soft subtitle tracks.
+
+    Args:
+        base_path: Source media (never modified).
+        output_path: Destination MKV/MP4 (must not equal any input).
+        subtitles: External soft subtitle tracks to append.
+        settings: Optional settings.
+        copy_base_subtitles: When True, also map existing subtitle streams.
+
+    Returns:
+        Resolved output path.
+    """
+    cfg = settings or get_settings()
+    base = Path(base_path)
+    tracks = list(subtitles)
+    if not base.is_file():
+        raise MediaFileNotFoundError(f"Media file not found: {base}")
+    if not tracks:
+        raise SubtitleSpecError("At least one subtitle track is required for remux")
+    for track in tracks:
+        _validate_subtitle_path(track.path)
+        if not track.path.is_file():
+            raise MediaFileNotFoundError(f"Subtitle file not found: {track.path}")
+        if not track.language:
+            raise SubtitleSpecError(f"Subtitle language is required for {track.path}")
+
+    out = validate_output_path(Path(output_path), base, *[t.path for t in tracks])
+    ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
+    info = inspect_media(base, settings=cfg)
+    base_subtitle_count = sum(1 for s in info.streams if s.kind == StreamKind.SUBTITLE)
+
+    cmd = build_remux_softsubs_command(
+        ffmpeg,
+        base,
+        out,
+        subtitles=tracks,
+        copy_base_subtitles=copy_base_subtitles,
+        base_subtitle_count=base_subtitle_count,
+    )
+    logger.debug("Remuxing softsubs: %s", " ".join(cmd))
+    completed = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode != 0:
+        stderr = (completed.stderr or "").strip()
+        raise RuntimeError(f"FFmpeg remux softsubs failed: {stderr}")
+    return out

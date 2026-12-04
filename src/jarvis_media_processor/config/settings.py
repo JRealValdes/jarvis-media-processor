@@ -453,6 +453,44 @@ class Settings(BaseSettings):
         description="Optional webhook URL POSTed when a proposal becomes ready.",
     )
 
+    # Subtitle translation (OpenAI)
+    openai_api_key: str | None = Field(
+        default=None,
+        description=(
+            "OpenAI API key for subtitle translation. Prefer env "
+            "JMP_OPENAI_API_KEY or OPENAI_API_KEY; never commit secrets."
+        ),
+    )
+    subtitle_translate_model: str = Field(
+        default="gpt-4o",
+        description="OpenAI chat model for subtitle glossary + translation.",
+    )
+    subtitle_translate_temperature: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=2.0,
+        description="Sampling temperature for subtitle translation calls.",
+    )
+    subtitle_chunk_min_cues: int = Field(
+        default=20,
+        ge=1,
+        description="Minimum cues per translation chunk (except short files).",
+    )
+    subtitle_chunk_max_cues: int = Field(
+        default=80,
+        ge=1,
+        description="Target maximum cues per translation chunk.",
+    )
+    subtitle_chunk_context_cues: int = Field(
+        default=4,
+        ge=0,
+        description="Prior english/spanish pairs passed into the next chunk.",
+    )
+    subtitle_glossary_enabled: bool = Field(
+        default=True,
+        description="Run a glossary/proper-noun pass before translating chunks.",
+    )
+
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(
         default=0.45,

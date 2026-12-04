@@ -191,6 +191,27 @@ uv run jmp nightly proposals reject <id>
 
 Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
 
+### Subtitle translate (EN→ES)
+
+Translate English softsubs to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
+
+```bash
+# Extract eng softsub from the video, translate, remux spa track (keeps existing subs)
+uv run jmp subtitle translate path/to/episode.mkv -o path/to/episode.spa-subs.mkv
+
+# Folder of episodes (non-recursive)
+uv run jmp subtitle translate path/to/season/ -o path/to/out/
+
+# External English SRT only (no mux)
+uv run jmp subtitle translate path/to/en.srt --srt-out path/to/es.srt --no-mux
+
+# Seed / export a series glossary
+uv run jmp subtitle translate episode.mkv -o out.mkv \
+  --glossary series-glossary.json --glossary-out series-glossary.json
+```
+
+Chunk sizes: `JMP_SUBTITLE_CHUNK_MIN_CUES` / `JMP_SUBTITLE_CHUNK_MAX_CUES`. Model: `JMP_SUBTITLE_TRANSLATE_MODEL`.
+
 ### Mux
 
 Stream-copy base A/V and attach the reconstructed (or fine-warped) donor audio as an extra track:

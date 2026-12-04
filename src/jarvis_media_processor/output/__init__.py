@@ -5,8 +5,10 @@ from jarvis_media_processor.output.mux import (
     SubtitleSpecError,
     SubtitleTrack,
     build_mux_mkv_command,
+    build_remux_softsubs_command,
     mux_mkv,
     parse_subtitle_spec,
+    remux_softsubs,
     validate_output_path,
 )
 from jarvis_media_processor.output.optimize import (
@@ -44,6 +46,7 @@ __all__ = [
     "assess_optimize_potential",
     "build_mux_mkv_command",
     "build_optimize_command",
+    "build_remux_softsubs_command",
     "estimate_video_bitrate_bps",
     "format_optimize_progress_line",
     "mux_mkv",
@@ -53,6 +56,7 @@ __all__ = [
     "parse_language_list",
     "parse_subtitle_spec",
     "progress_from_ffmpeg_fields",
+    "remux_softsubs",
     "select_streams",
     "should_optimize_output",
     "validate_output_path",

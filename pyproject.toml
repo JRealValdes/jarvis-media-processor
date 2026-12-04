@@ -14,6 +14,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "imagehash>=4.3.2",
     "numpy>=2.4.6",
+    "openai>=3.63.0",
     "pillow>=13.0.0",
     "pydantic>=2.0",
     "pydantic-settings>=2.0",
@@ -32,6 +33,7 @@ dev = [
     "scipy-stubs>=1.17.1.5",
     "types-pillow>=10.2.0.20240822",
     "httpx>=0.29.0",
+    "respx>=0.23.1",
 ]
 
 [project.scripts]

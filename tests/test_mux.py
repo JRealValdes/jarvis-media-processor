@@ -12,6 +12,7 @@ from jarvis_media_processor.output import (
     SubtitleSpecError,
     SubtitleTrack,
     build_mux_mkv_command,
+    build_remux_softsubs_command,
     parse_subtitle_spec,
     validate_output_path,
 )
@@ -127,6 +128,37 @@ def test_build_mux_command_copy_base_subtitles_offsets_metadata() -> None:
     assert "0:s?" in cmd
     assert "-metadata:s:s:2" in cmd
     assert "language=eng" in cmd
+
+
+def test_build_remux_softsubs_command_copies_base_and_appends() -> None:
+    cmd = build_remux_softsubs_command(
+        "ffmpeg",
+        Path("episode.mkv"),
+        Path("out.mkv"),
+        subtitles=[SubtitleTrack(Path("es.srt"), "spa", "Spanish")],
+        copy_base_subtitles=True,
+        base_subtitle_count=1,
+    )
+    assert str(Path("episode.mkv")) in cmd
+    assert str(Path("es.srt")) in cmd
+    assert "0:v?" in cmd and "0:a?" in cmd and "0:s?" in cmd
+    assert "1:0" in cmd
+    assert "-c" in cmd and cmd[cmd.index("-c") + 1] == "copy"
+    assert "-metadata:s:s:1" in cmd
+    assert "language=spa" in cmd
+    assert "title=Spanish" in cmd
+    assert "-vf" not in cmd
+    assert "subtitles=" not in " ".join(cmd)
+
+
+def test_build_remux_softsubs_requires_tracks() -> None:
+    with pytest.raises(SubtitleSpecError):
+        build_remux_softsubs_command(
+            "ffmpeg",
+            Path("episode.mkv"),
+            Path("out.mkv"),
+            subtitles=[],
+        )
 
 
 def _write_tiny_srt(path: Path, text: str = "Hello") -> None:
