@@ -77,6 +77,14 @@ class Settings(BaseSettings):
         default="ffprobe",
         description="FFprobe executable name or path (must be on PATH unless absolute).",
     )
+    mkvmerge_path: str = Field(
+        default="mkvmerge",
+        description=(
+            "mkvmerge executable (MKVToolNix). Used for softsub remux when "
+            "JMP_SUBTITLE_REMUX_TOOL is auto/mkvmerge; more reliable in VLC than "
+            "FFmpeg-embedded text subtitles."
+        ),
+    )
 
     # Audio analysis / landmarks
     audio_analysis_sample_rate: int = Field(
@@ -493,10 +501,17 @@ class Settings(BaseSettings):
         description="Prior english/spanish pairs passed into the next chunk.",
     )
     subtitle_softsub_codec: str = Field(
-        default="ass",
+        default="srt",
         description=(
-            "Codec for newly muxed text softsubs from SRT/VTT (ass|srt|copy). "
-            "ASS is the most reliable in VLC inside Matroska."
+            "FFmpeg codec for newly muxed text softsubs when remux tool is ffmpeg "
+            "(srt|ass|copy). Prefer mkvmerge remux for VLC."
+        ),
+    )
+    subtitle_remux_tool: str = Field(
+        default="auto",
+        description=(
+            "Softsub remux backend: auto (mkvmerge if available, else ffmpeg), "
+            "mkvmerge, or ffmpeg."
         ),
     )
     subtitle_glossary_enabled: bool = Field(
