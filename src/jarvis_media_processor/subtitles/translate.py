@@ -136,7 +136,7 @@ class OpenAITranslator:
         prior_translations: list[tuple[str, str]],
     ) -> dict[int, str]:
         body: dict[str, object] = {
-            "glossary": glossary,
+            "glossary": _glossary_relevant_to_cues(glossary, cues),
             "cues": [{"index": c.index, "text": c.text} for c in cues],
         }
         if prior_translations:
@@ -188,6 +188,20 @@ class OpenAITranslator:
         if not isinstance(data, dict):
             raise SubtitleTranslateError("Model JSON root must be an object")
         return cast(dict[str, Any], data)
+
+
+def _glossary_relevant_to_cues(
+    glossary: dict[str, str], cues: list[SrtCue]
+) -> dict[str, str]:
+    """Keep only glossary entries whose English key appears in this chunk.
+
+    Cuts prompt tokens on long series glossaries without dropping terms that
+    the model needs for the current cues.
+    """
+    if not glossary:
+        return {}
+    blob = "\n".join(c.text for c in cues).lower()
+    return {key: value for key, value in glossary.items() if key.lower() in blob}
 
 
 def load_glossary_file(path: Path | str | None) -> dict[str, str]:
@@ -246,23 +260,90 @@ def translate_srt_cues(
     translations: dict[int, str] = {}
     prior: list[tuple[str, str]] = []
     for chunk in chunks:
-        chunk_map = client.translate_chunk(
+        chunk_map = _translate_chunk_with_retries(
+            client,
             chunk,
             glossary=gloss,
             prior_translations=prior,
         )
-        missing_chunk = [c.index for c in chunk if c.index not in chunk_map]
-        if missing_chunk:
-            raise SubtitleTranslateError(
-                f"Translation missing cue indexes: {missing_chunk[:10]}"
-                + ("…" if len(missing_chunk) > 10 else "")
-            )
         translations.update(chunk_map)
         # Rolling context: last N english/spanish pairs from this chunk.
         pairs = [(c.text, chunk_map[c.index]) for c in chunk]
         prior = pairs[-max(0, context_cues) :] if context_cues > 0 else []
 
     return apply_translations(cues, translations), gloss
+
+
+def _translate_chunk_with_retries(
+    client: TranslatorClient,
+    chunk: list[SrtCue],
+    *,
+    glossary: dict[str, str],
+    prior_translations: list[tuple[str, str]],
+    max_attempts: int = 3,
+) -> dict[int, str]:
+    """Translate a chunk; retry missing indexes; split on truncated JSON."""
+    if not chunk:
+        return {}
+    remaining = list(chunk)
+    merged: dict[int, str] = {}
+    prior = list(prior_translations)
+    last_missing: list[int] = []
+    for attempt in range(1, max_attempts + 1):
+        try:
+            chunk_map = client.translate_chunk(
+                remaining,
+                glossary=glossary,
+                prior_translations=prior,
+            )
+        except SubtitleTranslateError as exc:
+            # Oversized chunks often truncate JSON; split and translate halves.
+            if len(remaining) >= 2 and "invalid json" in str(exc).lower():
+                mid = len(remaining) // 2
+                logger.warning(
+                    "Invalid JSON for %d cues; splitting into %d + %d",
+                    len(remaining),
+                    mid,
+                    len(remaining) - mid,
+                )
+                left = _translate_chunk_with_retries(
+                    client,
+                    remaining[:mid],
+                    glossary=glossary,
+                    prior_translations=prior,
+                    max_attempts=max_attempts,
+                )
+                right = _translate_chunk_with_retries(
+                    client,
+                    remaining[mid:],
+                    glossary=glossary,
+                    prior_translations=prior,
+                    max_attempts=max_attempts,
+                )
+                merged.update(left)
+                merged.update(right)
+                last_missing = [c.index for c in chunk if c.index not in merged]
+                if not last_missing:
+                    return {c.index: merged[c.index] for c in chunk}
+                remaining = [c for c in chunk if c.index in set(last_missing)]
+                continue
+            raise
+        merged.update(chunk_map)
+        last_missing = [c.index for c in chunk if c.index not in merged]
+        if not last_missing:
+            return {c.index: merged[c.index] for c in chunk}
+        remaining = [c for c in chunk if c.index in set(last_missing)]
+        logger.warning(
+            "Translation attempt %d/%d missing cue indexes %s; retrying",
+            attempt,
+            max_attempts,
+            last_missing[:10],
+        )
+    raise SubtitleTranslateError(
+        f"Translation missing cue indexes after {max_attempts} attempts: "
+        f"{last_missing[:10]}"
+        + ("…" if len(last_missing) > 10 else "")
+    )
 
 
 def translate_srt_file(

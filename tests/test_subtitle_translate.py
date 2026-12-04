@@ -89,6 +89,14 @@ def test_translate_srt_file_writes_output(tmp_path: Path) -> None:
     assert gloss_out.is_file()
 
 
+def test_glossary_relevant_to_cues_filters_unused_terms() -> None:
+    from jarvis_media_processor.subtitles.translate import _glossary_relevant_to_cues
+
+    cues = [SrtCue(1, "00:00:00,000", "00:00:01,000", "Hello Tony Stark")]
+    gloss = {"Tony": "Tony", "Quirk": "Don", "All Might": "All Might"}
+    assert _glossary_relevant_to_cues(gloss, cues) == {"Tony": "Tony"}
+
+
 def test_fake_client_missing_index_raises() -> None:
     class BadClient:
         def extract_glossary(self, cues: list[SrtCue]) -> dict[str, str]:
@@ -111,3 +119,76 @@ def test_fake_client_missing_index_raises() -> None:
             max_cues=10,
             build_glossary=False,
         )
+
+
+def test_retries_split_on_invalid_json() -> None:
+    class TruncatingClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract_glossary(self, cues: list[SrtCue]) -> dict[str, str]:
+            return {}
+
+        def translate_chunk(
+            self,
+            cues: list[SrtCue],
+            *,
+            glossary: dict[str, str],
+            prior_translations: list[tuple[str, str]],
+        ) -> dict[int, str]:
+            self.calls += 1
+            if len(cues) > 2:
+                raise SubtitleTranslateError("Model returned invalid JSON: '{…'")
+            return {c.index: f"ES:{c.text}" for c in cues}
+
+    cues = [
+        SrtCue(i, "00:00:00,000", "00:00:01,000", f"Line {i}") for i in range(1, 5)
+    ]
+    client = TruncatingClient()
+    out, _ = translate_srt_cues(
+        cues,
+        client,
+        min_cues=1,
+        max_cues=10,
+        build_glossary=False,
+    )
+    assert len(out) == 4
+    assert out[0].text == "ES:Line 1"
+    assert client.calls >= 3
+
+
+def test_retries_missing_cue_indexes() -> None:
+    class FlakyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract_glossary(self, cues: list[SrtCue]) -> dict[str, str]:
+            return {}
+
+        def translate_chunk(
+            self,
+            cues: list[SrtCue],
+            *,
+            glossary: dict[str, str],
+            prior_translations: list[tuple[str, str]],
+        ) -> dict[int, str]:
+            self.calls += 1
+            if self.calls == 1:
+                # Omit the last cue on the first attempt.
+                return {c.index: f"ES:{c.text}" for c in cues[:-1]}
+            return {c.index: f"ES:{c.text}" for c in cues}
+
+    cues = [
+        SrtCue(1, "00:00:00,000", "00:00:01,000", "One"),
+        SrtCue(2, "00:00:01,000", "00:00:02,000", "Two"),
+    ]
+    client = FlakyClient()
+    out, _ = translate_srt_cues(
+        cues,
+        client,
+        min_cues=1,
+        max_cues=10,
+        build_glossary=False,
+    )
+    assert client.calls == 2
+    assert out[1].text == "ES:Two"

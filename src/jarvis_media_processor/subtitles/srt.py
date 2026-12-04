@@ -106,8 +106,55 @@ def write_srt_file(path: Path | str, cues: list[SrtCue]) -> Path:
     return out
 
 
+def restore_cue_linebreaks(source: str, translated: str) -> str:
+    """Reintroduce source cue line breaks when the translation collapsed them.
+
+    Softsub renderers (TVs especially) often clip or drop a single over-long
+    line. When the English cue was already wrapped, mirror that structure onto
+    the Spanish text by splitting on word boundaries in proportion to the
+    source line lengths. Existing breaks in ``translated`` are left alone.
+    """
+    src_lines = source.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    n = len(src_lines)
+    if n <= 1:
+        return translated
+
+    translated_norm = translated.replace("\r\n", "\n").replace("\r", "\n")
+    if translated_norm.count("\n") >= n - 1:
+        return translated
+
+    flat = " ".join(part.strip() for part in translated_norm.split("\n") if part.strip())
+    words = flat.split()
+    if len(words) < n:
+        return translated
+
+    weights = [max(1, len(line.strip())) for line in src_lines]
+    out: list[str] = []
+    start = 0
+    for i, weight in enumerate(weights):
+        if i == n - 1:
+            out.append(" ".join(words[start:]))
+            break
+        remaining_words = len(words) - start
+        remaining_lines = n - i
+        weight_left = sum(weights[i:])
+        take = max(
+            1,
+            min(
+                remaining_words - (remaining_lines - 1),
+                round(remaining_words * weight / weight_left),
+            ),
+        )
+        out.append(" ".join(words[start : start + take]))
+        start += take
+    return "\n".join(out)
+
+
 def apply_translations(cues: list[SrtCue], translations: dict[int, str]) -> list[SrtCue]:
     """Return new cues with text replaced by ``translations[index]``.
+
+    Also restores source line-break structure when the model collapsed a
+    multi-line cue into one line.
 
     Raises:
         KeyError: When a cue index is missing from ``translations``.
@@ -121,7 +168,7 @@ def apply_translations(cues: list[SrtCue], translations: dict[int, str]) -> list
                 index=cue.index,
                 start=cue.start,
                 end=cue.end,
-                text=translations[cue.index],
+                text=restore_cue_linebreaks(cue.text, translations[cue.index]),
             )
         )
     return result

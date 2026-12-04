@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from jarvis_media_processor.audio.extract import resolve_ffmpeg
 from jarvis_media_processor.config import Settings, get_settings
@@ -15,6 +18,10 @@ from jarvis_media_processor.subtitles.select import resolve_pgs_subtitle_stream_
 from jarvis_media_processor.subtitles.translate import SubtitleTranslateError
 
 logger = logging.getLogger(__name__)
+
+# PGS often puts the palette in an earlier display set; pgsrip drops those items
+# as "no palette" unless we carry the last palette forward across the stream.
+_PALETTE_STORE: dict[int, Any] = {}
 
 
 def build_extract_pgs_command(
@@ -154,8 +161,9 @@ def ocr_sup_to_srt(
         raise SubtitleTranslateError(f"pgsrip found no pending PGS work in {sup}")
 
     prepare(pending_subs, options, reporter=lambda *_args, **_kwargs: None)
-    for subtitle in pending_subs:
-        rip(subtitle, options)
+    with _palette_carryforward_enabled():
+        for subtitle in pending_subs:
+            rip(subtitle, options)
 
     produced = _find_produced_srt(sup)
     if produced is None:
@@ -167,6 +175,76 @@ def ocr_sup_to_srt(
         raise SubtitleTranslateError(f"OCR produced empty SRT: {out}")
     logger.info("PGS OCR wrote %s (%d bytes)", out, out.stat().st_size)
     return out.resolve()
+
+
+@contextmanager
+def _palette_carryforward_enabled() -> Iterator[None]:
+    """Patch pgsrip so composition palettes persist across display sets."""
+    import pgsrip.api as pgs_api  # type: ignore[import-untyped]
+    import pgsrip.formats.pgs as pgs  # type: ignore[import-untyped]
+
+    original_first_image = pgs.first_image
+    original_read_items = pgs_api.read_items
+    original_pgs_read_items = pgs.read_items
+
+    def first_image_with_carry(display_sets: Any) -> Any:
+        for ds in display_sets:
+            for pds in ds.pds_segments:
+                _PALETTE_STORE[pds.palette_id] = pds.entries
+            if not ds.is_start() and not ds.is_new_image():
+                continue
+            palettes = {pds.palette_id: pds.entries for pds in ds.pds_segments}
+            pid = ds.pcs.palette_id
+            palette = (
+                (palettes.get(pid) if pid is not None else None)
+                or (_PALETTE_STORE.get(pid) if pid is not None else None)
+                or (next(reversed(palettes.values())) if palettes else None)
+                or (next(reversed(_PALETTE_STORE.values())) if _PALETTE_STORE else None)
+                or []
+            )
+            image_data = b"".join(ods.image_data for ods in ds.ods_segments)
+            return pgs.PgsImage(image_data, palette)
+        return None
+
+    def read_items_with_carry(display_sets: Any, name: str) -> Any:
+        global _PALETTE_STORE
+        _PALETTE_STORE = {}
+        groups: list[list[Any]] = []
+        for ds in display_sets:
+            for pds in ds.pds_segments:
+                _PALETTE_STORE[pds.palette_id] = pds.entries
+            error = ds.error()
+            if error:
+                logger.warning("%s Ignoring corrupted display set %d: %s", name, ds.index, error)
+                continue
+            if not groups or ds.is_start() or ds.is_new_image():
+                groups.append([])
+            groups[-1].append(ds)
+
+        starts = [pgs.start_time(group) for group in groups]
+        items = []
+        _PALETTE_STORE = {}
+        for index, group in enumerate(groups):
+            for ds in group:
+                for pds in ds.pds_segments:
+                    _PALETTE_STORE[pds.palette_id] = pds.entries
+            next_start = starts[index + 1] if index + 1 < len(starts) else None
+            replaced = index + 1 < len(groups) and groups[index + 1][0].is_new_image()
+            item = pgs.make_item(index, group, next_start, replaced, name)
+            if item is not None:
+                items.append(item)
+        return items
+
+    pgs.first_image = first_image_with_carry
+    pgs.read_items = read_items_with_carry
+    pgs_api.read_items = read_items_with_carry
+    try:
+        yield
+    finally:
+        pgs.first_image = original_first_image
+        pgs.read_items = original_pgs_read_items
+        pgs_api.read_items = original_read_items
+        _PALETTE_STORE.clear()
 
 
 def _to_ietf_language(tag: str) -> str:

@@ -137,18 +137,23 @@ def test_build_remux_softsubs_command_copies_base_and_appends() -> None:
         Path("out.mkv"),
         subtitles=[SubtitleTrack(Path("es.srt"), "spa", "Spanish")],
         copy_base_subtitles=True,
-        base_subtitle_count=1,
+        base_subtitle_indexes=[0, 1],
+        default_subtitle_index=2,
     )
     assert str(Path("episode.mkv")) in cmd
     assert str(Path("es.srt")) in cmd
-    assert "0:v?" in cmd and "0:a?" in cmd and "0:s?" in cmd
+    assert "0:v?" in cmd and "0:a?" in cmd
+    assert "0:s:0" in cmd and "0:s:1" in cmd
     assert "1:0" in cmd
     assert "-c" in cmd and cmd[cmd.index("-c") + 1] == "copy"
-    assert "-metadata:s:s:1" in cmd
+    assert "-c:s:2" in cmd and cmd[cmd.index("-c:s:2") + 1] == "ass"
+    assert "-metadata:s:s:2" in cmd
     assert "language=spa" in cmd
     assert "title=Spanish" in cmd
+    assert "-disposition:s:2" in cmd
     assert "-vf" not in cmd
     assert "subtitles=" not in " ".join(cmd)
+    assert "ass=" not in " ".join(cmd)
 
 
 def test_build_remux_softsubs_requires_tracks() -> None:
