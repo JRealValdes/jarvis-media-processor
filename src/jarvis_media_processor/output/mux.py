@@ -293,3 +293,205 @@ def mux_mkv(
         stderr = (completed.stderr or "").strip()
         raise RuntimeError(f"FFmpeg mux failed: {stderr}")
     return out
+
+
+def _softsub_encode_codec(path: Path, preferred: str) -> str:
+    """Codec for a newly appended softsub input (never a burn-in filter)."""
+    suffix = path.suffix.lower()
+    if preferred == "copy":
+        return "copy"
+    if suffix in {".srt", ".vtt"}:
+        # VLC is more reliable with ASS than SubRip inside Matroska.
+        return preferred if preferred in {"ass", "srt"} else "ass"
+    if suffix in {".ass", ".ssa"}:
+        return "copy" if preferred == "copy" else preferred
+    return "copy"
+
+
+def build_remux_softsubs_command(
+    ffmpeg: str,
+    base: Path,
+    output: Path,
+    *,
+    subtitles: list[SubtitleTrack],
+    copy_base_subtitles: bool = True,
+    base_subtitle_indexes: list[int] | None = None,
+    default_subtitle_index: int | None = None,
+    text_subtitle_codec: str = "ass",
+) -> list[str]:
+    """Build FFmpeg argv that stream-copies ``base`` and appends softsubs.
+
+    No donor audio. Soft subtitle files are mapped as selectable tracks;
+    never burned into video.
+
+    Args:
+        base_subtitle_indexes: When copying base softsubs, map only these
+            0-based subtitle indexes (among ``0:s``). ``None`` maps all.
+        default_subtitle_index: Output subtitle stream index to mark default
+            (typically the first newly appended track).
+        text_subtitle_codec: Encoder for newly appended ``.srt``/``.vtt``
+            tracks (``ass`` recommended for VLC; ``srt`` or ``copy`` also OK).
+    """
+    tracks = list(subtitles)
+    if not tracks:
+        raise SubtitleSpecError("At least one subtitle track is required for remux")
+
+    cmd: list[str] = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(base),
+    ]
+    for track in tracks:
+        cmd.extend(["-i", str(track.path)])
+
+    # Copy all non-subtitle base streams; optionally keep existing softsubs.
+    cmd.extend(["-map", "0:v?", "-map", "0:a?"])
+    kept_base = 0
+    if copy_base_subtitles:
+        if base_subtitle_indexes is None:
+            cmd.extend(["-map", "0:s?"])
+            kept_base = -1  # unknown; caller should pass indexes when excluding
+        else:
+            for idx in base_subtitle_indexes:
+                cmd.extend(["-map", f"0:s:{idx}"])
+            kept_base = len(base_subtitle_indexes)
+    for i, _track in enumerate(tracks):
+        cmd.extend(["-map", f"{i + 1}:0"])
+
+    # Keep base streams as bitstream copy; encode only newly appended text subs.
+    cmd.extend(["-c", "copy"])
+    if kept_base < 0:
+        # Legacy "map all" path: metadata offset unknown here — use 0 and
+        # prefer callers that pass explicit indexes after inspect.
+        sub_offset = 0
+    else:
+        sub_offset = kept_base if copy_base_subtitles else 0
+    for i, track in enumerate(tracks):
+        out_index = sub_offset + i
+        codec = _softsub_encode_codec(track.path, text_subtitle_codec)
+        cmd.extend([f"-c:s:{out_index}", codec])
+    _append_subtitle_metadata(cmd, tracks, subtitle_index_offset=sub_offset)
+    if default_subtitle_index is not None:
+        cmd.extend([f"-disposition:s:{default_subtitle_index}", "default"])
+
+    if "-vf" in cmd or "-filter_complex" in cmd:
+        raise RuntimeError("Refusing remux command that would filter/burn video")
+    joined = " ".join(cmd)
+    # Burn-in filters look like ``subtitles=`` / ``ass=``; bare ``ass`` codec is OK.
+    if "subtitles=" in joined or "ass=" in joined:
+        raise RuntimeError("Refusing remux command that would burn subtitles into video")
+
+    cmd.append(str(output))
+    return cmd
+
+
+def remux_softsubs(
+    base_path: Path | str,
+    output_path: Path | str | None = None,
+    *,
+    subtitles: list[SubtitleTrack],
+    settings: Settings | None = None,
+    copy_base_subtitles: bool = True,
+    replace_subtitle_languages: list[str] | None = None,
+    in_place: bool = False,
+    mark_new_default: bool = True,
+) -> Path:
+    """Stream-copy ``base`` into ``output`` and append soft subtitle tracks.
+
+    Args:
+        base_path: Source media.
+        output_path: Destination path. Required unless ``in_place`` is True.
+        subtitles: External soft subtitle tracks to append.
+        settings: Optional settings.
+        copy_base_subtitles: When True, also map existing subtitle streams.
+        replace_subtitle_languages: Language tags to drop from the base when
+            copying (e.g. ``["spa"]`` so a redo does not stack duplicate spa).
+        in_place: When True, remux via a temp file in the same directory and
+            replace ``base`` (same path/name). Ignores ``output_path``.
+        mark_new_default: Mark the first appended softsub as the default track.
+
+    Returns:
+        Resolved output path (the original path when ``in_place``).
+    """
+    from jarvis_media_processor.media.audio_select import normalize_language_tag
+
+    cfg = settings or get_settings()
+    base = Path(base_path)
+    tracks = list(subtitles)
+    if not base.is_file():
+        raise MediaFileNotFoundError(f"Media file not found: {base}")
+    if not tracks:
+        raise SubtitleSpecError("At least one subtitle track is required for remux")
+    for track in tracks:
+        _validate_subtitle_path(track.path)
+        if not track.path.is_file():
+            raise MediaFileNotFoundError(f"Subtitle file not found: {track.path}")
+        if not track.language:
+            raise SubtitleSpecError(f"Subtitle language is required for {track.path}")
+
+    if in_place:
+        tmp = base.with_name(f".{base.name}.jmp-tmp{base.suffix}")
+        if tmp.exists():
+            tmp.unlink()
+        out = validate_output_path(tmp, base, *[t.path for t in tracks])
+    else:
+        if output_path is None:
+            raise OutputPathError("output_path is required unless in_place=True")
+        out = validate_output_path(Path(output_path), base, *[t.path for t in tracks])
+
+    ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
+    info = inspect_media(base, settings=cfg)
+    base_subs = [s for s in info.streams if s.kind == StreamKind.SUBTITLE]
+    drop = {
+        normalize_language_tag(tag)
+        for tag in (replace_subtitle_languages or [])
+        if normalize_language_tag(tag)
+    }
+    # Always replace languages we are about to append, so redos stay clean.
+    drop.update(
+        tag
+        for tag in (normalize_language_tag(t.language) for t in tracks)
+        if tag is not None
+    )
+    keep_indexes = [
+        i
+        for i, stream in enumerate(base_subs)
+        if normalize_language_tag(stream.language) not in drop
+    ]
+    default_index = (len(keep_indexes) if copy_base_subtitles else 0) if mark_new_default else None
+
+    text_codec = getattr(cfg, "subtitle_softsub_codec", "ass") or "ass"
+    cmd = build_remux_softsubs_command(
+        ffmpeg,
+        base,
+        out,
+        subtitles=tracks,
+        copy_base_subtitles=copy_base_subtitles,
+        base_subtitle_indexes=keep_indexes if copy_base_subtitles else [],
+        default_subtitle_index=default_index,
+        text_subtitle_codec=str(text_codec),
+    )
+    logger.debug("Remuxing softsubs: %s", " ".join(cmd))
+    completed = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode != 0:
+        if in_place and out.exists():
+            out.unlink(missing_ok=True)
+        stderr = (completed.stderr or "").strip()
+        raise RuntimeError(f"FFmpeg remux softsubs failed: {stderr}")
+
+    if in_place:
+        # Atomic replace on the same path so the "output" is the original file.
+        out.replace(base)
+        return base.resolve()
+    return out

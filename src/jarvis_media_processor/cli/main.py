@@ -22,6 +22,7 @@ from jarvis_media_processor.cli.optimize_cmd import optimize_assess_command, opt
 from jarvis_media_processor.cli.reconstruct_cmd import reconstruct_command
 from jarvis_media_processor.cli.regression_cmd import regression_app
 from jarvis_media_processor.cli.schedule_cmd import schedule_app
+from jarvis_media_processor.cli.subtitle_cmd import subtitle_app
 from jarvis_media_processor.config import get_settings
 from jarvis_media_processor.logging_config import configure_logging
 
@@ -48,6 +49,7 @@ app.add_typer(schedule_app, name="schedule")
 app.add_typer(nightly_app, name="nightly")
 app.add_typer(fixtures_app, name="fixtures")
 app.add_typer(regression_app, name="regression")
+app.add_typer(subtitle_app, name="subtitle")
 
 logger = logging.getLogger(__name__)
 

@@ -12,6 +12,7 @@ from jarvis_media_processor.output import (
     SubtitleSpecError,
     SubtitleTrack,
     build_mux_mkv_command,
+    build_remux_softsubs_command,
     parse_subtitle_spec,
     validate_output_path,
 )
@@ -127,6 +128,55 @@ def test_build_mux_command_copy_base_subtitles_offsets_metadata() -> None:
     assert "0:s?" in cmd
     assert "-metadata:s:s:2" in cmd
     assert "language=eng" in cmd
+
+
+def test_build_remux_softsubs_command_copies_base_and_appends() -> None:
+    cmd = build_remux_softsubs_command(
+        "ffmpeg",
+        Path("episode.mkv"),
+        Path("out.mkv"),
+        subtitles=[SubtitleTrack(Path("es.srt"), "spa", "Spanish")],
+        copy_base_subtitles=True,
+        base_subtitle_indexes=[0, 1],
+        default_subtitle_index=2,
+    )
+    assert str(Path("episode.mkv")) in cmd
+    assert str(Path("es.srt")) in cmd
+    assert "0:v?" in cmd and "0:a?" in cmd
+    assert "0:s:0" in cmd and "0:s:1" in cmd
+    assert "1:0" in cmd
+    assert "-c" in cmd and cmd[cmd.index("-c") + 1] == "copy"
+    assert "-c:s:2" in cmd and cmd[cmd.index("-c:s:2") + 1] == "ass"
+    assert "-metadata:s:s:2" in cmd
+    assert "language=spa" in cmd
+    assert "title=Spanish" in cmd
+    assert "-disposition:s:2" in cmd
+    assert "-vf" not in cmd
+    assert "subtitles=" not in " ".join(cmd)
+    assert "ass=" not in " ".join(cmd)
+
+
+def test_build_remux_softsubs_requires_tracks() -> None:
+    with pytest.raises(SubtitleSpecError):
+        build_remux_softsubs_command(
+            "ffmpeg",
+            Path("episode.mkv"),
+            Path("out.mkv"),
+            subtitles=[],
+        )
+
+
+def test_remux_softsubs_in_place_requires_temp_not_source(tmp_path: Path) -> None:
+    """In-place uses a sibling temp path (validated not equal to the source)."""
+    from jarvis_media_processor.output.mux import validate_output_path
+
+    base = tmp_path / "episode.mkv"
+    base.write_bytes(b"x")
+    tmp = base.with_name(f".{base.name}.jmp-tmp{base.suffix}")
+    out = validate_output_path(tmp, base)
+    assert out == tmp.resolve()
+    with pytest.raises(OutputPathError):
+        validate_output_path(base, base)
 
 
 def _write_tiny_srt(path: Path, text: str = "Hello") -> None:

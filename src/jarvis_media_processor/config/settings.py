@@ -453,6 +453,78 @@ class Settings(BaseSettings):
         description="Optional webhook URL POSTed when a proposal becomes ready.",
     )
 
+    # Subtitle translation (OpenAI)
+    openai_api_key: str | None = Field(
+        default=None,
+        description=(
+            "OpenAI API key for subtitle translation. Prefer env "
+            "JMP_OPENAI_API_KEY or OPENAI_API_KEY; never commit secrets."
+        ),
+    )
+    subtitle_translate_model: str = Field(
+        default="gpt-4o-mini",
+        description=(
+            "OpenAI chat model for subtitle glossary + translation. "
+            "Default gpt-4o-mini balances quality and API cost."
+        ),
+    )
+    subtitle_translate_temperature: float = Field(
+        default=0.2,
+        ge=0.0,
+        le=2.0,
+        description="Sampling temperature for subtitle translation calls.",
+    )
+    subtitle_chunk_min_cues: int = Field(
+        default=30,
+        ge=1,
+        description="Minimum cues per translation chunk (except short files).",
+    )
+    subtitle_chunk_max_cues: int = Field(
+        default=60,
+        ge=1,
+        description=(
+            "Target maximum cues per translation chunk. Keep moderate so JSON "
+            "replies are less likely to truncate on smaller models."
+        ),
+    )
+    subtitle_chunk_context_cues: int = Field(
+        default=2,
+        ge=0,
+        description="Prior english/spanish pairs passed into the next chunk.",
+    )
+    subtitle_softsub_codec: str = Field(
+        default="ass",
+        description=(
+            "Codec for newly muxed text softsubs from SRT/VTT (ass|srt|copy). "
+            "ASS is the most reliable in VLC inside Matroska."
+        ),
+    )
+    subtitle_glossary_enabled: bool = Field(
+        default=True,
+        description="Run a glossary/proper-noun pass before translating chunks.",
+    )
+    subtitle_whisper_model: str = Field(
+        default="whisper-1",
+        description=(
+            "OpenAI transcription model used when English softsubs are bitmap-only "
+            "(PGS) and source mode falls back to Whisper on the English audio track."
+        ),
+    )
+    subtitle_in_place_default: bool = Field(
+        default=True,
+        description=(
+            "When muxing without an explicit --output path, replace the source "
+            "media in place (temp remux + atomic replace)."
+        ),
+    )
+    subtitle_pgs_title_prefer: str = Field(
+        default="dialogue",
+        description=(
+            "When multiple Eng PGS tracks exist, prefer the track whose title "
+            "contains this substring (case-insensitive), e.g. Dialogue vs Signs."
+        ),
+    )
+
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(
         default=0.45,

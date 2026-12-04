@@ -191,6 +191,30 @@ uv run jmp nightly proposals reject <id>
 
 Details: [docs/nightly-library-optimize.md](docs/nightly-library-optimize.md).
 
+### Subtitle translate (EN→ES)
+
+Translate English dialogue to Spanish with OpenAI (glossary pass + contextual chunks), then remux as a selectable soft track (never burned in). **Default remux is in-place** (same filename via temp replace). Set `OPENAI_API_KEY` or `JMP_OPENAI_API_KEY` (see `.env.example`).
+
+**Sources (auto):** text softsub → **PGS OCR** (local RapidOCR via `pgsrip`, prefers track title containing `Dialogue`) → Whisper on Eng audio (last resort). PGS OCR does **not** use the OpenAI key.
+
+```bash
+# Movie: in-place (adds spa softsub to the same file)
+uv run jmp subtitle translate path/to/movie.mkv --mode movie
+
+# Series/season folder: shared glossary, PGS Dialogue OCR, in-place remux
+uv run jmp subtitle translate path/to/season/ --mode series --source auto \
+  --pgs-title-prefer dialogue
+
+# External English SRT only (no mux)
+uv run jmp subtitle translate path/to/en.srt --srt-out path/to/es.srt --no-mux
+
+# Keep a glossary for the next season
+uv run jmp subtitle translate path/to/season/ --mode series \
+  --glossary-out season-glossary.json
+```
+
+Chunk sizes: `JMP_SUBTITLE_CHUNK_*`. Translate model: `JMP_SUBTITLE_TRANSLATE_MODEL`. PGS title prefer: `JMP_SUBTITLE_PGS_TITLE_PREFER`.
+
 ### Mux
 
 Stream-copy base A/V and attach the reconstructed (or fine-warped) donor audio as an extra track:
