@@ -176,11 +176,15 @@ def resolve_english_srt(
 
     dest = work_dir / f"{sanitize_stem(media.stem)}.eng.srt"
     info = inspect_media(media, settings=settings)
-    text_ok = has_text_subtitle(info, language=source_language)
     title_prefer = (
         settings.subtitle_pgs_title_prefer
         if pgs_title_prefer is None
         else pgs_title_prefer
+    )
+    text_ok = has_text_subtitle(
+        info,
+        language=source_language,
+        title_prefer=title_prefer,
     )
     pgs_ok = has_pgs_subtitle(
         info,
@@ -199,6 +203,7 @@ def resolve_english_srt(
             dest,
             settings=settings,
             language=source_language,
+            title_prefer=title_prefer,
             stream_index=stream_index,
         )
         return dest.resolve(), SubtitleSource.TRACK.value
@@ -245,11 +250,17 @@ def resolve_english_srt(
         )
         return dest.resolve(), SubtitleSource.WHISPER.value
 
+    logger.info(
+        "Using text softsub on %s (title prefer %r)",
+        media.name,
+        title_prefer,
+    )
     extract_subtitle_srt(
         media,
         dest,
         settings=settings,
         language=source_language,
+        title_prefer=title_prefer,
         stream_index=stream_index,
     )
     return dest.resolve(), SubtitleSource.TRACK.value

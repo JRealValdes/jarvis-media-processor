@@ -160,13 +160,9 @@ class OpenAITranslator:
                 result[index] = text
             elif isinstance(index, str) and index.isdigit() and isinstance(text, str):
                 result[int(index)] = text
-        missing = [c.index for c in cues if c.index not in result]
-        if missing:
-            raise SubtitleTranslateError(
-                f"Translation missing cue indexes: {missing[:10]}"
-                + ("…" if len(missing) > 10 else "")
-            )
-        return {c.index: result[c.index] for c in cues}
+        # Return whatever arrived; ``_translate_chunk_with_retries`` re-asks
+        # for missing indexes (raising here would skip that recovery path).
+        return {c.index: result[c.index] for c in cues if c.index in result}
 
     def _chat_json(self, system: str, user: str) -> dict[str, object]:
         response = self._client.chat.completions.create(

@@ -83,6 +83,48 @@ def test_resolve_pgs_prefers_dialogue_title() -> None:
     assert resolve_pgs_subtitle_stream_index(info, language="eng", title_prefer="dialogue") == 1
 
 
+def test_resolve_text_prefers_dialogue_title() -> None:
+    info = _info(
+        StreamInfo(
+            index=3,
+            kind=StreamKind.SUBTITLE,
+            codec_name="ass",
+            language="eng",
+            title="Signs",
+        ),
+        StreamInfo(
+            index=4,
+            kind=StreamKind.SUBTITLE,
+            codec_name="ass",
+            language="eng",
+            title="Dialogue",
+        ),
+    )
+    assert resolve_subtitle_stream_index(info, language="eng", title_prefer="dialogue") == 1
+
+
+def test_has_text_subtitle_with_signs_and_dialogue() -> None:
+    from jarvis_media_processor.subtitles.select import has_text_subtitle
+
+    info = _info(
+        StreamInfo(
+            index=3,
+            kind=StreamKind.SUBTITLE,
+            codec_name="ass",
+            language="eng",
+            title="Signs",
+        ),
+        StreamInfo(
+            index=4,
+            kind=StreamKind.SUBTITLE,
+            codec_name="ass",
+            language="eng",
+            title="Dialogue",
+        ),
+    )
+    assert has_text_subtitle(info, language="eng", title_prefer="dialogue") is True
+
+
 def test_build_extract_pgs_command() -> None:
     from jarvis_media_processor.subtitles.pgs_ocr import build_extract_pgs_command
 

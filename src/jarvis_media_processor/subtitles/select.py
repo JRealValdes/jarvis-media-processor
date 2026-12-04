@@ -58,10 +58,16 @@ def has_text_subtitle(
     info: MediaInfo,
     *,
     language: str | None = None,
+    title_prefer: str | None = "dialogue",
 ) -> bool:
     """True when a text softsub matching ``language`` (or any text track) exists."""
     try:
-        resolve_subtitle_stream_index(info, language=language, stream_index=None)
+        resolve_subtitle_stream_index(
+            info,
+            language=language,
+            title_prefer=title_prefer,
+            stream_index=None,
+        )
     except SubtitleStreamSelectError:
         return False
     return True
@@ -170,15 +176,17 @@ def resolve_subtitle_stream_index(
     info: MediaInfo,
     *,
     language: str | None = None,
+    title_prefer: str | None = "dialogue",
     stream_index: int | None = None,
 ) -> int:
     """Resolve a 0-based subtitle-stream index for FFmpeg ``0:s:N`` mapping.
 
     Selection rules:
     - If ``stream_index`` is set, validate it and return it (overrides language).
-    - Else if ``language`` is set, return the unique subtitle stream with that tag.
-    - Else if exactly one text subtitle exists, return it.
-    - Else error (ambiguous or missing).
+    - Else collect text tracks (optionally filtered by ``language``).
+    - If several remain, prefer a track whose title contains ``title_prefer``
+      (case-insensitive), e.g. ``Dialogue`` over ``Signs`` (same as PGS).
+    - Else require a unique remaining candidate.
 
     Raises:
         SubtitleStreamSelectError: Missing, out of range, bitmap-only, or ambiguous.
@@ -200,44 +208,70 @@ def resolve_subtitle_stream_index(
 
     tag = normalize_language_tag(language)
     if tag is not None:
-        matches = [
+        candidates = [
             i
             for i, stream in enumerate(subs)
-            if normalize_language_tag(stream.language) == tag
+            if is_text_subtitle_codec(stream.codec_name)
+            and normalize_language_tag(stream.language) == tag
         ]
-        if not matches:
+        if not candidates:
+            # Distinguish "no track for language" vs "language is bitmap-only".
+            lang_any = [
+                i
+                for i, stream in enumerate(subs)
+                if normalize_language_tag(stream.language) == tag
+            ]
             available = _available_languages(subs)
+            if lang_any and not any(
+                is_text_subtitle_codec(subs[i].codec_name) for i in lang_any
+            ):
+                raise SubtitleStreamSelectError(
+                    f"Subtitle language {tag!r} uses codec "
+                    f"{subs[lang_any[0]].codec_name!r}, "
+                    f"which is not convertible to SRT: {info.path}"
+                )
             raise SubtitleStreamSelectError(
                 f"No subtitle stream with language {tag!r} in {info.path} "
                 f"(available: {available})"
             )
-        if len(matches) > 1:
+    else:
+        candidates = [
+            i for i, stream in enumerate(subs) if is_text_subtitle_codec(stream.codec_name)
+        ]
+        if not candidates:
             raise SubtitleStreamSelectError(
-                f"Ambiguous language {tag!r}: {len(matches)} subtitle streams "
-                f"in {info.path}; pass an explicit stream index"
+                f"No text subtitle streams found in {info.path}"
             )
-        chosen = matches[0]
-        if not is_text_subtitle_codec(subs[chosen].codec_name):
-            raise SubtitleStreamSelectError(
-                f"Subtitle language {tag!r} uses codec {subs[chosen].codec_name!r}, "
-                f"which is not convertible to SRT: {info.path}"
-            )
-        return chosen
 
-    text_indexes = [
-        i for i, stream in enumerate(subs) if is_text_subtitle_codec(stream.codec_name)
-    ]
-    if not text_indexes:
+    prefer = (title_prefer or "").strip().lower()
+    if prefer and len(candidates) > 1:
+        titled = [
+            i
+            for i in candidates
+            if prefer in ((subs[i].title or "").strip().lower())
+        ]
+        if len(titled) == 1:
+            return titled[0]
+        if len(titled) > 1:
+            raise SubtitleStreamSelectError(
+                f"Ambiguous text title preference {title_prefer!r}: "
+                f"{len(titled)} matches in {info.path}; pass --stream-index"
+            )
+
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if tag is not None:
         raise SubtitleStreamSelectError(
-            f"No text subtitle streams found in {info.path}"
+            f"Ambiguous language {tag!r}: {len(candidates)} text subtitle streams "
+            f"in {info.path}; pass an explicit stream index or "
+            f"--pgs-title-prefer matching one track"
         )
-    if len(text_indexes) > 1:
-        available = _available_languages([subs[i] for i in text_indexes])
-        raise SubtitleStreamSelectError(
-            f"Multiple text subtitle streams in {info.path} "
-            f"(languages: {available}); pass --source-language or --stream-index"
-        )
-    return text_indexes[0]
+    available = _available_languages([subs[i] for i in candidates])
+    raise SubtitleStreamSelectError(
+        f"Multiple text subtitle streams in {info.path} "
+        f"(languages: {available}); pass --source-language or --stream-index"
+    )
 
 
 def _available_languages(streams: list[StreamInfo]) -> str:
