@@ -10,11 +10,14 @@ from jarvis_media_processor.subtitles.srt import (
     SrtCue,
     SrtParseError,
     apply_translations,
+    default_srt_sidecar_path,
     format_srt,
     parse_srt,
     parse_srt_file,
     restore_cue_linebreaks,
+    strip_ocr_noise_lines,
     write_srt_file,
+    write_srt_sidecar,
 )
 
 SAMPLE = """1
@@ -101,3 +104,39 @@ def test_write_and_read_file(tmp_path: Path) -> None:
     ]
     write_srt_file(path, cues)
     assert parse_srt_file(path) == cues
+
+
+def test_strip_ocr_noise_lines() -> None:
+    dirty = (
+        '"¿Cómo están conectados\n'
+        "con la Liga de Villanos?\"\n"
+        "A1004000000004\n"
+        "20222228m22"
+    )
+    cleaned = strip_ocr_noise_lines(dirty)
+    assert "Liga de Villanos" in cleaned
+    assert "A1004000000004" not in cleaned
+    assert "20222228m22" not in cleaned
+    assert strip_ocr_noise_lines("Hola mundo") == "Hola mundo"
+
+
+def test_write_srt_sidecar_utf8_bom_crlf(tmp_path: Path) -> None:
+    media = tmp_path / "episode.mkv"
+    media.write_bytes(b"x")
+    cues = [
+        SrtCue(
+            1,
+            "00:00:15,883",
+            "00:00:19,803",
+            "¿Son estos causados por\naccidentes?\n798709",
+        )
+    ]
+    out = write_srt_sidecar(media, cues)
+    assert out == default_srt_sidecar_path(media)
+    raw = out.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert b"\r\n" in raw
+    text = raw.decode("utf-8-sig")
+    assert "¿Son estos" in text
+    assert "798709" not in text
+    assert parse_srt_file(out)[0].start == "00:00:15,883"

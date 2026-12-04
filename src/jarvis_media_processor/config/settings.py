@@ -524,6 +524,14 @@ class Settings(BaseSettings):
             "contains this substring (case-insensitive), e.g. Dialogue vs Signs."
         ),
     )
+    subtitle_write_sidecar: bool = Field(
+        default=True,
+        description=(
+            "After translate/remux, write a UTF-8 BOM ``.srt`` beside the media "
+            "(same basename). VLC displays external SRT far more reliably than "
+            "FFmpeg-embedded SubRip/ASS in Matroska."
+        ),
+    )
 
     # Processing report / manual-review thresholds
     report_low_confidence: float = Field(
