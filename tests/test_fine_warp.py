@@ -6,6 +6,7 @@ import numpy as np
 
 from jarvis_media_processor.reconstruct.fine_warp import (
     apply_lag_curve,
+    apply_lag_knots,
     comparable_onset_envelope,
     estimate_local_lag,
     interpolate_from_pillars,
@@ -110,10 +111,10 @@ def test_dense_curve_has_no_zero_gaps() -> None:
     lags = np.asarray([0.1, 0.12, 0.11], dtype=np.float64)
     curve = lag_curve_from_dense(times, lags, duration_seconds=20.0, sample_rate=100)
     # Outside knots, endpoints are held — never forced to 0.
-    assert float(curve[0]) == 0.1
-    assert float(curve[-1]) == 0.11
+    assert abs(float(curve[0]) - 0.1) < 1e-6
+    assert abs(float(curve[-1]) - 0.11) < 1e-6
     mid = curve[int(12.0 * 100)]
-    assert abs(mid - 0.12) < 1e-6
+    assert abs(float(mid) - 0.12) < 1e-6
 
 
 def test_plan_and_apply_reduces_large_residual_lag() -> None:
@@ -215,6 +216,35 @@ def test_polish_pass_trims_small_residual_after_coarse() -> None:
     err_polish = _peak_err(np.asarray(warped_polish))
     assert err_polish <= err_coarse + 0.02
     assert err_polish < 0.08
+
+
+def test_apply_lag_curve_uses_float32_workspace() -> None:
+    """Title-length warps must not promote to float64 sample timelines."""
+    sr = 8_000
+    # Multi-million samples: large enough to catch dtype regressions without OOM.
+    n = 2_500_000
+    recon = np.zeros(n, dtype=np.float32)
+    recon[n // 2] = 1.0
+    lag = 0.25
+    curve = np.full(n, lag, dtype=np.float32)
+    warped = apply_lag_curve(recon, sr, curve)
+    assert warped.dtype == np.float32
+    peak = int(np.argmax(np.abs(warped)))
+    expected = n // 2 - int(round(lag * sr))
+    assert abs(peak - expected) <= 2
+
+
+def test_apply_lag_knots_matches_dense_curve() -> None:
+    sr = 4_000
+    recon = _bursts(sr, [1.0], duration=3.0).astype(np.float32)
+    times = np.asarray([0.0, 1.5, 3.0], dtype=np.float32)
+    lags = np.asarray([0.1, 0.1, 0.1], dtype=np.float32)
+    via_knots = apply_lag_knots(recon, sr, times, lags)
+    curve = lag_curve_from_dense(times, lags, duration_seconds=3.0, sample_rate=sr)
+    via_curve = apply_lag_curve(recon, sr, curve)
+    assert via_knots.dtype == np.float32
+    assert curve.dtype == np.float32
+    assert float(np.max(np.abs(via_knots - via_curve))) < 1e-5
 
 
 def test_reject_outlier_pillars_keeps_majority_lag() -> None:
