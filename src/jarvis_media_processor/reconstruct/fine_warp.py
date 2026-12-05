@@ -19,6 +19,13 @@ from jarvis_media_processor.video.activity import normalize_activity
 _WARP_BLOCK = 1_000_000
 
 
+def _working_dtype(samples: NDArray[np.floating] | None = None) -> np.dtype:
+    """Prefer float32 for title-length buffers (float64 OOMs on ~2h@48kHz)."""
+    if samples is not None and samples.dtype == np.float32:
+        return np.dtype(np.float32)
+    return np.dtype(np.float32)
+
+
 @dataclass(frozen=True)
 class LagKnot:
     """Lag sample on the shared base timeline (dense grid)."""
@@ -39,20 +46,21 @@ class FineWarpPlan:
     skipped_notes: list[str] = field(default_factory=list)
 
 
-def _to_mono(samples: NDArray[np.floating]) -> NDArray[np.float64]:
-    arr = np.asarray(samples, dtype=np.float64)
+def _to_mono(samples: NDArray[np.floating]) -> NDArray[np.floating]:
+    dtype = _working_dtype(samples if isinstance(samples, np.ndarray) else None)
+    arr = np.asarray(samples, dtype=dtype)
     if arr.ndim == 2:
         return arr.mean(axis=0)
     return arr.reshape(-1)
 
 
-def loudness_normalize(samples: NDArray[np.floating], *, eps: float = 1e-8) -> NDArray[np.float64]:
+def loudness_normalize(samples: NDArray[np.floating], *, eps: float = 1e-8) -> NDArray[np.floating]:
     """Peak-RMS normalize a mono clip for fairer cross-track comparison."""
     mono = _to_mono(samples)
     rms = float(np.sqrt(np.mean(np.square(mono))))
     if rms < eps:
         return mono
-    return mono * (0.1 / rms)
+    return mono * np.float32(0.1 / rms)
 
 
 def match_rms_gain(
@@ -93,7 +101,8 @@ def match_rms_gain(
     lo = 1.0 / float(max_gain)
     hi = float(max_gain)
     gain = float(min(max(gain, lo), hi))
-    return np.asarray(src, dtype=np.float64) * gain, gain
+    dtype = _working_dtype(src if isinstance(src, np.ndarray) else None)
+    return np.asarray(src, dtype=dtype) * dtype.type(gain), gain
 
 
 def reject_outlier_pillars(
@@ -129,7 +138,7 @@ def bandpass_filter(
     low_hz: float = 300.0,
     high_hz: float = 6000.0,
     order: int = 2,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Butterworth band-pass to emphasize shared FX/attacks over dialogue body."""
     mono = _to_mono(samples)
     if mono.size < 16 or sample_rate <= 0:
@@ -140,7 +149,8 @@ def bandpass_filter(
     if not (0.0 < lo < hi < 1.0):
         return mono
     b, a = butter(order, [lo, hi], btype="band")
-    return np.asarray(filtfilt(b, a, mono), dtype=np.float64)
+    dtype = _working_dtype(mono)
+    return np.asarray(filtfilt(b, a, mono), dtype=dtype)
 
 
 def onset_envelope(
@@ -149,25 +159,26 @@ def onset_envelope(
     *,
     hop_seconds: float = 0.01,
     frame_seconds: float = 0.04,
-) -> tuple[NDArray[np.float64], float]:
+) -> tuple[NDArray[np.floating], float]:
     """Half-wave-rectified log-energy flux (onset strength) of a mono signal."""
     mono = _to_mono(samples)
+    dtype = _working_dtype(mono)
     if mono.size == 0 or sample_rate <= 0:
-        return np.zeros(0, dtype=np.float64), hop_seconds
+        return np.zeros(0, dtype=dtype), hop_seconds
     hop = max(1, int(round(sample_rate * hop_seconds)))
     frame = max(hop, int(round(sample_rate * frame_seconds)))
     if mono.size < frame:
         rms = float(np.sqrt(np.mean(np.square(mono))))
-        return np.asarray([rms], dtype=np.float64), hop / sample_rate
+        return np.asarray([rms], dtype=dtype), hop / sample_rate
 
-    window = np.hanning(frame)
+    window = np.hanning(frame).astype(dtype, copy=False)
     n_hops = 1 + (mono.size - frame) // hop
-    energy = np.empty(n_hops, dtype=np.float64)
+    energy = np.empty(n_hops, dtype=dtype)
     for i in range(n_hops):
         start = i * hop
         frame_samples = mono[start : start + frame] * window
-        energy[i] = float(np.mean(np.square(frame_samples)))
-    log_e = np.log1p(energy * 1e4)
+        energy[i] = dtype.type(np.mean(np.square(frame_samples)))
+    log_e = np.log1p(energy * dtype.type(1e4))
     flux = np.diff(log_e, prepend=log_e[0])
     onset = np.maximum(flux, 0.0)
     return onset, hop / sample_rate
@@ -181,7 +192,7 @@ def comparable_onset_envelope(
     frame_seconds: float = 0.04,
     low_hz: float = 300.0,
     high_hz: float = 6000.0,
-) -> tuple[NDArray[np.float64], float]:
+) -> tuple[NDArray[np.floating], float]:
     """Loudness-normalize, band-limit, then build an onset envelope for lag search."""
     normed = loudness_normalize(samples)
     filtered = bandpass_filter(normed, sample_rate, low_hz=low_hz, high_hz=high_hz)
@@ -496,20 +507,29 @@ def lag_curve_from_dense(
     *,
     duration_seconds: float,
     sample_rate: int,
-) -> NDArray[np.float64]:
-    """Interpolate a dense step grid onto every audio sample (no zero gaps)."""
+) -> NDArray[np.floating]:
+    """Interpolate a dense step grid onto every audio sample (no zero gaps).
+
+    Uses float32 and fills the curve in blocks so peak RAM stays near one
+    title-length buffer instead of several float64 timelines.
+    """
+    dtype = _working_dtype()
     n = max(1, int(round(duration_seconds * sample_rate)))
     if times.size == 0:
-        return np.zeros(n, dtype=np.float64)
-    sample_t = np.arange(n, dtype=np.float64) / float(sample_rate)
-    # Hold endpoints outside the estimated range.
-    return np.interp(
-        sample_t,
-        np.asarray(times, dtype=np.float64),
-        np.asarray(lags, dtype=np.float64),
-        left=float(lags[0]),
-        right=float(lags[-1]),
-    )
+        return np.zeros(n, dtype=dtype)
+    t_knots = np.asarray(times, dtype=np.float64)
+    lag_knots = np.asarray(lags, dtype=np.float64)
+    left = float(lag_knots[0])
+    right = float(lag_knots[-1])
+    out = np.empty(n, dtype=dtype)
+    inv_sr = 1.0 / float(sample_rate)
+    for start in range(0, n, _WARP_BLOCK):
+        end = min(n, start + _WARP_BLOCK)
+        sample_t = np.arange(start, end, dtype=np.float64) * inv_sr
+        out[start:end] = np.interp(
+            sample_t, t_knots, lag_knots, left=left, right=right
+        ).astype(dtype, copy=False)
+    return out
 
 
 def apply_lag_curve(
@@ -517,33 +537,88 @@ def apply_lag_curve(
     sample_rate: int,
     lag_curve: NDArray[np.floating],
 ) -> NDArray[np.floating]:
-    """Resample reconstructed audio with ``out[t] = recon[t + L(t)]``."""
-    recon = np.asarray(recon_samples, dtype=np.float64)
+    """Resample reconstructed audio with ``out[t] = recon[t + L(t)]``.
+
+    Block-wise indexing in float32 — never materializes a full-length
+    ``sample_t`` / ``src_index`` float64 pair (title-length OOM).
+    """
+    dtype = _working_dtype(recon_samples if isinstance(recon_samples, np.ndarray) else None)
+    recon = np.asarray(recon_samples, dtype=dtype)
     mono = recon.ndim == 1
     recon_2d = recon[np.newaxis, :] if mono else recon
     channels, n = int(recon_2d.shape[0]), int(recon_2d.shape[-1])
     if lag_curve.size != n:
-        curve = np.zeros(n, dtype=np.float64)
+        curve = np.zeros(n, dtype=dtype)
         m = min(n, int(lag_curve.size))
-        curve[:m] = np.asarray(lag_curve[:m], dtype=np.float64)
+        curve[:m] = np.asarray(lag_curve[:m], dtype=dtype)
     else:
-        curve = np.asarray(lag_curve, dtype=np.float64)
+        curve = np.asarray(lag_curve, dtype=dtype)
 
     if float(np.max(np.abs(curve))) < 1e-9:
-        return np.asarray(recon_samples)
+        return np.asarray(recon_samples, dtype=dtype)
 
-    out = np.empty((channels, n), dtype=np.float64)
-    sample_t = np.arange(n, dtype=np.float64) / float(sample_rate)
-    src_index = np.clip((sample_t + curve) * sample_rate, 0.0, float(n - 1))
+    out = np.empty((channels, n), dtype=dtype)
+    inv_sr = 1.0 / float(sample_rate)
+    last = float(n - 1)
 
     for start in range(0, n, _WARP_BLOCK):
         end = min(n, start + _WARP_BLOCK)
-        pos = src_index[start:end]
+        sample_t = np.arange(start, end, dtype=np.float64) * inv_sr
+        pos = np.clip(
+            (sample_t + curve[start:end].astype(np.float64, copy=False)) * float(sample_rate),
+            0.0,
+            last,
+        )
         i0 = np.floor(pos).astype(np.int64)
         i1 = np.minimum(i0 + 1, n - 1)
-        frac = pos - i0.astype(np.float64)
+        frac = (pos - i0.astype(np.float64)).astype(dtype, copy=False)
+        one_m = dtype.type(1.0) - frac
         for c in range(channels):
-            out[c, start:end] = recon_2d[c, i0] * (1.0 - frac) + recon_2d[c, i1] * frac
+            out[c, start:end] = recon_2d[c, i0] * one_m + recon_2d[c, i1] * frac
+
+    if mono:
+        return out[0]
+    return out
+
+
+def apply_lag_knots(
+    recon_samples: NDArray[np.floating],
+    sample_rate: int,
+    times: NDArray[np.floating],
+    lags: NDArray[np.floating],
+) -> NDArray[np.floating]:
+    """Warp audio by interpolating a sparse lag grid per block (no dense curve)."""
+    dtype = _working_dtype(recon_samples if isinstance(recon_samples, np.ndarray) else None)
+    recon = np.asarray(recon_samples, dtype=dtype)
+    mono = recon.ndim == 1
+    recon_2d = recon[np.newaxis, :] if mono else recon
+    channels, n = int(recon_2d.shape[0]), int(recon_2d.shape[-1])
+    t_knots = np.asarray(times, dtype=np.float64)
+    lag_knots = np.asarray(lags, dtype=np.float64)
+    if t_knots.size == 0:
+        return recon
+
+    left = float(lag_knots[0])
+    right = float(lag_knots[-1])
+    # Cheap skip when the whole field is ~0.
+    if float(np.max(np.abs(lag_knots))) < 1e-9:
+        return recon
+
+    out = np.empty((channels, n), dtype=dtype)
+    inv_sr = 1.0 / float(sample_rate)
+    last = float(n - 1)
+
+    for start in range(0, n, _WARP_BLOCK):
+        end = min(n, start + _WARP_BLOCK)
+        sample_t = np.arange(start, end, dtype=np.float64) * inv_sr
+        curve = np.interp(sample_t, t_knots, lag_knots, left=left, right=right)
+        pos = np.clip((sample_t + curve) * float(sample_rate), 0.0, last)
+        i0 = np.floor(pos).astype(np.int64)
+        i1 = np.minimum(i0 + 1, n - 1)
+        frac = (pos - i0.astype(np.float64)).astype(dtype, copy=False)
+        one_m = dtype.type(1.0) - frac
+        for c in range(channels):
+            out[c, start:end] = recon_2d[c, i0] * one_m + recon_2d[c, i1] * frac
 
     if mono:
         return out[0]
@@ -567,10 +642,15 @@ def plan_lag_field(
     frame_seconds: float = 0.04,
     band_low_hz: float = 300.0,
     band_high_hz: float = 6000.0,
-) -> tuple[NDArray[np.float64], FineWarpPlan]:
-    """Estimate a dense lag curve from comparable onset envelopes."""
+) -> tuple[NDArray[np.floating], NDArray[np.floating], FineWarpPlan]:
+    """Estimate a sparse lag grid from comparable onset envelopes.
+
+    Returns ``(times, lags, plan)`` — callers warp with :func:`apply_lag_knots`
+    so a full sample-rate curve is never required for title-length audio.
+    """
+    dtype = _working_dtype()
     base_mono = _to_mono(base_samples)
-    recon_arr = np.asarray(recon_samples, dtype=np.float64)
+    recon_arr = np.asarray(recon_samples, dtype=dtype)
     recon_mono = _to_mono(recon_arr)
     n = min(base_mono.size, recon_mono.size)
     base_mono = base_mono[:n]
@@ -614,13 +694,11 @@ def plan_lag_field(
         global_lag_seconds=global_lag,
         skipped_notes=notes,
     )
-    curve = lag_curve_from_dense(
-        times,
-        lags,
-        duration_seconds=duration,
-        sample_rate=sample_rate,
+    return (
+        np.asarray(times, dtype=dtype),
+        np.asarray(lags, dtype=dtype),
+        plan,
     )
-    return curve, plan
 
 
 def plan_and_apply_fine_warp(
@@ -647,7 +725,8 @@ def plan_and_apply_fine_warp(
     leftovers after the coarse ±``max_lag_seconds`` pass without reopening a
     wide search (generic coarse→fine; not title-specific).
     """
-    recon_arr = np.asarray(recon_samples, dtype=np.float64)
+    dtype = _working_dtype()
+    recon_arr = np.asarray(recon_samples, dtype=dtype)
     base_mono = _to_mono(base_samples)
     n = min(
         base_mono.size,
@@ -658,7 +737,7 @@ def plan_and_apply_fine_warp(
     else:
         recon_work = recon_arr[:n]
 
-    curve, plan = plan_lag_field(
+    times, lags, plan = plan_lag_field(
         base_mono[:n],
         recon_work,
         sample_rate,
@@ -673,12 +752,13 @@ def plan_and_apply_fine_warp(
         band_low_hz=band_low_hz,
         band_high_hz=band_high_hz,
     )
-    warped = apply_lag_curve(recon_work, sample_rate, curve)
+    warped = apply_lag_knots(recon_work, sample_rate, times, lags)
+    del times, lags
 
     polish = float(polish_max_lag_seconds)
     if polish > 1e-6:
         # Narrow residual polish: denser steps, shorter windows, same envelopes.
-        polish_curve, polish_plan = plan_lag_field(
+        polish_times, polish_lags, polish_plan = plan_lag_field(
             base_mono[:n],
             warped,
             sample_rate,
@@ -693,7 +773,7 @@ def plan_and_apply_fine_warp(
             band_low_hz=band_low_hz,
             band_high_hz=band_high_hz,
         )
-        warped = apply_lag_curve(warped, sample_rate, polish_curve)
+        warped = apply_lag_knots(warped, sample_rate, polish_times, polish_lags)
         plan.skipped_notes.append(
             f"Polish pass ±{polish:.2f}s: "
             + "; ".join(polish_plan.skipped_notes[:2])
