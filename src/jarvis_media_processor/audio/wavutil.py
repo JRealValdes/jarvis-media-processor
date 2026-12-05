@@ -10,6 +10,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 
+_WAV_WRITE_BLOCK = 1_000_000
+
+
 def write_pcm16_wav(
     path: Path,
     samples: NDArray[np.floating],
@@ -22,6 +25,9 @@ def write_pcm16_wav(
         path: Destination path.
         samples: 1-D mono array, or 2-D shaped ``(channels, n_samples)``.
         sample_rate: Sample rate in Hz.
+
+    Writes in blocks so title-length stereo never materializes a full
+    interleaved float/int16 copy in RAM.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -31,12 +37,23 @@ def write_pcm16_wav(
         arr = arr.astype(np.float32)
     if arr.ndim == 1:
         channels = 1
-        frames = np.clip(arr, -1.0, 1.0)
-        interleaved = (frames * np.float32(32767.0)).astype(np.int16)
+        n = int(arr.shape[0])
+
+        def _block(start: int, end: int) -> bytes:
+            frames = np.clip(arr[start:end], -1.0, 1.0)
+            return (frames * np.float32(32767.0)).astype(np.int16).tobytes()
+
     elif arr.ndim == 2:
         channels = int(arr.shape[0])
-        frames = np.clip(arr, -1.0, 1.0)
-        interleaved = (frames.T.reshape(-1) * np.float32(32767.0)).astype(np.int16)
+        n = int(arr.shape[-1])
+
+        def _block(start: int, end: int) -> bytes:
+            frames = np.clip(arr[:, start:end], -1.0, 1.0)
+            interleaved = (
+                frames.T.reshape(-1) * np.float32(32767.0)
+            ).astype(np.int16)
+            return interleaved.tobytes()
+
     else:
         raise ValueError("samples must be 1-D or 2-D (channels, n)")
 
@@ -44,7 +61,9 @@ def write_pcm16_wav(
         wf.setnchannels(channels)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        wf.writeframes(interleaved.tobytes())
+        for start in range(0, n, _WAV_WRITE_BLOCK):
+            end = min(n, start + _WAV_WRITE_BLOCK)
+            wf.writeframes(_block(start, end))
 
 
 def read_pcm16_wav(
