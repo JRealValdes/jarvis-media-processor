@@ -8,6 +8,8 @@ instead of snapping to zero (which caused corrected/uncorrected islands).
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -17,6 +19,30 @@ from scipy.signal import butter, filtfilt
 from jarvis_media_processor.video.activity import normalize_activity
 
 _WARP_BLOCK = 1_000_000
+# Above this, allocate warp output as a disk memmap (16 GiB hosts OOMs on
+# stereo title-length float32 recon + out held together in RAM).
+_MEMMAP_OUT_BYTES = 1_500_000_000
+# Onset / bandpass analysis does not need 48 kHz; decimate to keep filtfilt
+# float64 temps off the title-length cliff (~3 GiB mono @48k).
+_ANALYSIS_TARGET_HZ = 8_000
+
+
+def _decimate_mono_for_analysis(
+    mono: NDArray[np.floating],
+    sample_rate: int,
+    *,
+    target_hz: int = _ANALYSIS_TARGET_HZ,
+) -> tuple[NDArray[np.floating], int]:
+    """Integer-factor decimate mono for envelope work (view when possible)."""
+    if sample_rate <= 0 or mono.size == 0:
+        return mono, sample_rate
+    if sample_rate <= target_hz:
+        return mono, sample_rate
+    factor = max(1, int(round(float(sample_rate) / float(target_hz)))
+    )
+    if factor <= 1:
+        return mono, sample_rate
+    return mono[::factor], int(round(float(sample_rate) / float(factor)))
 
 
 def _working_dtype(samples: NDArray[np.floating] | None = None) -> np.dtype:
@@ -24,6 +50,41 @@ def _working_dtype(samples: NDArray[np.floating] | None = None) -> np.dtype:
     if samples is not None and samples.dtype == np.float32:
         return np.dtype(np.float32)
     return np.dtype(np.float32)
+
+
+def _alloc_warp_out(channels: int, n: int, dtype: np.dtype) -> NDArray[np.floating]:
+    """Allocate warp output; memmap to a temp file when the buffer is huge."""
+    nbytes = int(channels) * int(n) * int(np.dtype(dtype).itemsize)
+    if nbytes < _MEMMAP_OUT_BYTES:
+        return np.empty((channels, n), dtype=dtype)
+    fd, path = tempfile.mkstemp(prefix="jmp-fine-warp-", suffix=".f32")
+    os.close(fd)
+    out = np.memmap(path, dtype=dtype, mode="w+", shape=(channels, n))
+    # Stash path for later unlink (memmap has no public tempfile hook).
+    out._jmp_tmp_path = path  # type: ignore[attr-defined]
+    return out
+
+
+def _release_warp_buffer(samples: NDArray[np.floating] | None) -> None:
+    """Flush/close a memmap warp buffer and delete its temp file if present."""
+    if samples is None:
+        return
+    path = getattr(samples, "_jmp_tmp_path", None)
+    if not path:
+        return
+    try:
+        samples.flush()
+    except Exception:
+        pass
+    try:
+        # Drop memmap view before unlink (Windows requires this).
+        samples._mmap.close()  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 @dataclass(frozen=True)
@@ -88,8 +149,10 @@ def match_rms_gain(
             return 0.0
         thr = float(active_threshold)
         if thr > 0:
-            active = np.asarray(mono, dtype=np.float64)[np.abs(mono) > thr]
-            if active.size >= max(32, int(0.01 * mono.size)):
+            # Avoid casting the whole mono buffer to float64 (title-length OOM).
+            mask = np.abs(mono) > thr
+            if int(np.count_nonzero(mask)) >= max(32, int(0.01 * mono.size)):
+                active = mono[mask]
                 return float(np.sqrt(np.mean(np.square(active))))
         return float(np.sqrt(np.mean(np.square(mono))))
 
@@ -102,7 +165,18 @@ def match_rms_gain(
     hi = float(max_gain)
     gain = float(min(max(gain, lo), hi))
     dtype = _working_dtype(src if isinstance(src, np.ndarray) else None)
-    return np.asarray(src, dtype=dtype) * dtype.type(gain), gain
+    out = np.asarray(src, dtype=dtype)
+    g = dtype.type(gain)
+    if abs(float(g) - 1.0) < 1e-12:
+        return out, gain
+    # Scale in place / by block so title-length stereo does not double RAM.
+    if out.flags.writeable:
+        n = int(out.shape[-1])
+        for start in range(0, n, _WARP_BLOCK):
+            end = min(n, start + _WARP_BLOCK)
+            out[..., start:end] *= g
+        return out, gain
+    return out * g, gain
 
 
 def reject_outlier_pillars(
@@ -587,7 +661,10 @@ def apply_lag_knots(
     times: NDArray[np.floating],
     lags: NDArray[np.floating],
 ) -> NDArray[np.floating]:
-    """Warp audio by interpolating a sparse lag grid per block (no dense curve)."""
+    """Warp audio by interpolating a sparse lag grid per block (no dense curve).
+
+    Large stereo outputs use a temp memmap so RAM need not hold recon+out.
+    """
     dtype = _working_dtype(recon_samples if isinstance(recon_samples, np.ndarray) else None)
     recon = np.asarray(recon_samples, dtype=dtype)
     mono = recon.ndim == 1
@@ -604,7 +681,7 @@ def apply_lag_knots(
     if float(np.max(np.abs(lag_knots))) < 1e-9:
         return recon
 
-    out = np.empty((channels, n), dtype=dtype)
+    out = _alloc_warp_out(channels, n, dtype)
     inv_sr = 1.0 / float(sample_rate)
     last = float(n - 1)
 
@@ -620,8 +697,13 @@ def apply_lag_knots(
         for c in range(channels):
             out[c, start:end] = recon_2d[c, i0] * one_m + recon_2d[c, i1] * frac
 
+    if hasattr(out, "flush"):
+        out.flush()
     if mono:
-        return out[0]
+        # Copy mono off memmap so callers get a plain ndarray; release temp.
+        mono_out = np.asarray(out[0], dtype=dtype).copy()
+        _release_warp_buffer(out)
+        return mono_out
     return out
 
 
@@ -657,22 +739,28 @@ def plan_lag_field(
     recon_mono = recon_mono[:n]
     duration = float(n / sample_rate) if sample_rate else 0.0
 
+    # Decimate for filtfilt/onset only; lag knots stay on the full timeline.
+    base_an, an_sr = _decimate_mono_for_analysis(base_mono, sample_rate)
+    recon_an, _ = _decimate_mono_for_analysis(recon_mono, sample_rate)
+    del recon_mono
+
     base_env, hop = comparable_onset_envelope(
-        base_mono,
-        sample_rate,
+        base_an,
+        an_sr,
         hop_seconds=hop_seconds,
         frame_seconds=frame_seconds,
         low_hz=band_low_hz,
         high_hz=band_high_hz,
     )
     recon_env, _ = comparable_onset_envelope(
-        recon_mono,
-        sample_rate,
+        recon_an,
+        an_sr,
         hop_seconds=hop_seconds,
         frame_seconds=frame_seconds,
         low_hz=band_low_hz,
         high_hz=band_high_hz,
     )
+    del base_an, recon_an
     hop = float(hop) if hop > 0 else hop_seconds
 
     times, lags, knots, global_lag, notes = estimate_dense_lag_field(
@@ -753,7 +841,7 @@ def plan_and_apply_fine_warp(
         band_high_hz=band_high_hz,
     )
     warped = apply_lag_knots(recon_work, sample_rate, times, lags)
-    del times, lags
+    del times, lags, recon_work, recon_arr
 
     polish = float(polish_max_lag_seconds)
     if polish > 1e-6:
@@ -773,7 +861,9 @@ def plan_and_apply_fine_warp(
             band_low_hz=band_low_hz,
             band_high_hz=band_high_hz,
         )
-        warped = apply_lag_knots(warped, sample_rate, polish_times, polish_lags)
+        polished = apply_lag_knots(warped, sample_rate, polish_times, polish_lags)
+        _release_warp_buffer(warped)
+        warped = polished
         plan.skipped_notes.append(
             f"Polish pass ±{polish:.2f}s: "
             + "; ".join(polish_plan.skipped_notes[:2])
