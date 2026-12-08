@@ -1,99 +1,61 @@
 ---
-description: After grafts, ask about donor Spanish audio backup; default path and names
+description: After grafts, ask about donor Spanish audio + kit backup; per-title folders
 alwaysApply: true
 ---
 
 # Graft donor audio backup
 
-After a successful **graft** (movie or series episode), the user may keep a
-copy of the **original donor Spanish audio** (unsynced, pre-reconstruct) outside
-Jellyfin — a safety net if the graft track fails later.
+After a successful **graft** (movie or series episode), offer a backup of the
+**original donor Spanish audio** plus a **rebuild kit** (frozen visual/activity
+JSON) so the graft can be redone later without the donor video file.
+
+Full procedure: `.cursor/skills/graft-donor-audio-backup/SKILL.md`.
 
 ## Ask when unspecified
 
-Whenever you run or finish a graft and the user has **not** already said whether
-they want a donor audio backup (yes / no / skip / “como siempre”):
+If the user has not already said yes/no/skip for this batch:
 
-1. **Ask** briefly: whether to export the original donor audio to the backup
-   library.
-2. Do **not** assume yes or no.
-3. If they already answered for this batch/title, honor that without re-asking
-   every episode unless they change preference.
+1. **Ask** whether to export donor audio + kit to the Audio Backup library.
+2. Do not assume yes or no.
+3. Honor a prior answer for the same batch unless they change it.
 
-Applies to **films and series** alike (one file per movie, or per episode).
-
-## Default location
+## Canonical layout
 
 ```text
-%USERPROFILE%\Downloads\Audio Backup\Spanish Donor\
+<ROOT>/Spanish Donor/
+  {Title (Year)}/
+    {Title (Year)}.spa.mp3
+    kit/
+      manifest.json
+      alignment.json
+      activity_sync.json
+      visual_match_report.json
+  {Series (Year)}/
+    Season XX/
+      {Series (Year)} - SXXEYY.spa.mp3
+      kit/
+        …
 ```
 
-On this machine that is typically:
+Default `<ROOT>`: `%USERPROFILE%\Downloads\Audio Backup`  
+NAS (when syncing): `Multimedia/Otros/Audio Backup`  
+Never under Jellyfin `Películas/` or `Series/`.
 
-```text
-C:\Users\jreal\Downloads\Audio Backup\Spanish Donor\
+Audio and `kit/` must stay **in the same title/episode folder**.
+
+## Export
+
+Use the skill script (preferred):
+
+```bash
+uv run --no-project python .cursor/skills/graft-donor-audio-backup/scripts/export_donor_backup.py \
+  --donor DONOR --align ALIGN_WS --title "Title (Year)" \
+  --root "%USERPROFILE%/Downloads/Audio Backup"
 ```
 
-Create the folder if missing. Prefer this path unless the user names another
-(e.g. a NAS tree). Do not put these files inside Jellyfin library folders.
-
-## Default naming
-
-Extract the donor’s primary audio with stream copy when possible (e.g. MP3 from
-AVI → `.mp3`). Tag language `spa` / title along the lines of
-`Spanish (original donor)` when the container supports it.
-
-| Kind | Filename |
-|------|----------|
-| Movie | `{Title (Year)}.spa.mp3` |
-| Series episode | `{Series (Year)} - SXXEYY.spa.mp3` |
-
-Examples:
-
-- `The Iron Giant (1999).spa.mp3`
-- `Sky High (2005).spa.mp3`
-- `Daredevil (2015) - S01E04.spa.mp3`
-
-Optional episode title in the name is fine if already known, but **SXXEYY** must
-remain. If the source audio is not MP3, keep a faithful copy extension
-(`.m4a`, `.aac`, `.wav`, …) but still use the `.spa.` stem pattern
-(`….spa.m4a`).
-
-## How to extract
-
-- Source: the **donor** media used for the graft (not the reconstructed WAV).
-- Prefer `ffmpeg -map 0:a:0 -c:a copy` (or the selected donor audio stream).
-- Verify with a quick `ffprobe` (duration present, non-zero size) before telling
-  the user it is done.
-- Report the output path when finished.
-
-## Local donor-rebuild kit (audio-only redo)
-
-With **donor video deleted**, a full visual re-perception is impossible. A
-**local kit** (gitignored under `.jmp/`) keeps frozen perception so a future
-graft can use **base video + `.spa` donor audio** only:
-
-```text
-.jmp/donor-rebuild/<key>/
-  manifest.json
-  alignment.json
-  activity_sync.json
-  visual_match_report.json
-```
-
-Default `<key>`: short slug (`balto`, `tig`, `daredevil-s01e01`, …). Link it from
-`.jmp/regression-anchors.local.json` (`donor_rebuild_kit`, `donor_audio_backup`).
-
-When packing a listen-OK graft **and** a donor `.spa` backup exists (or was just
-made), also refresh this kit from the job’s `workspace/align` (JSON only — **no**
-frame JPGs, **no** WAVs).
-
-Limits: cannot refresh pHash/activity from donor video without that video; can
-re-analyze audio from `.spa`, reuse frozen visual+activity, then
-estimate → reconstruct → fine-warp → mux.
+Also mirrors under `.jmp/donor-rebuild/<key>/` when run from the repo (gitignored).
 
 ## Out of scope
 
-- Do not mux the unsynced donor into the graft MKV unless the user explicitly
-  asks for that separate option.
-- Do not commit backup audio or `.jmp/donor-rebuild/` into the git repo.
+- Do not mux unsynced donor into the graft MKV unless asked.
+- Do not commit `.spa` / kits / `.jmp/donor-rebuild/` into git.
