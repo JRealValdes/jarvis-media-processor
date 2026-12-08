@@ -114,6 +114,120 @@ def placement_overlaps(
     return findings
 
 
+def nested_base_segment_findings(
+    alignment: AlignmentDocument,
+    *,
+    nest_fraction: float = 0.5,
+    min_overlap_seconds: float = 0.25,
+) -> list[ValidationFinding]:
+    """Flag weaker keeps mostly nested inside a stronger base segment.
+
+    These become doubled dialogue under reconstruct ``+=`` mixing. Sanitize
+    drops them on new runs; this finding is informational for older jobs and QA.
+    """
+    segs = sorted(
+        alignment.segments,
+        key=lambda s: (
+            -float(s.confidence),
+            -(float(s.base_end) - float(s.base_start)),
+            float(s.base_start),
+        ),
+    )
+    findings: list[ValidationFinding] = []
+    kept: list = []
+    for seg in segs:
+        conflict = None
+        ov = 0.0
+        for other in kept:
+            ov = min(seg.base_end, other.base_end) - max(seg.base_start, other.base_start)
+            if ov > min_overlap_seconds:
+                conflict = other
+                break
+        if conflict is None:
+            kept.append(seg)
+            continue
+        span = max(1e-9, float(seg.base_end) - float(seg.base_start))
+        if ov / span < nest_fraction:
+            kept.append(seg)
+            continue
+        findings.append(
+            ValidationFinding(
+                code="nested_base_segment",
+                severity=FindingSeverity.WARNING,
+                message=(
+                    f"Nested keep {format_hhmmss(seg.base_start)}–"
+                    f"{format_hhmmss(seg.base_end)} "
+                    f"(conf={seg.confidence:.2f}) lies {ov / span:.0%} inside "
+                    f"{format_hhmmss(conflict.base_start)}–"
+                    f"{format_hhmmss(conflict.base_end)} "
+                    f"(conf={conflict.confidence:.2f}); "
+                    "risk of doubled dialogue on reconstruct."
+                ),
+                timeline="base",
+                start=float(seg.base_start),
+                end=float(seg.base_end),
+            )
+        )
+    return findings
+
+
+def donor_rewind_seam_findings(
+    alignment: AlignmentDocument,
+    *,
+    min_rewind_seconds: float = 0.05,
+    max_base_join_seconds: float = 0.25,
+) -> list[ValidationFinding]:
+    """Flag abutting base joins that replay donor (echo not present in donor file)."""
+    ordered = sorted(alignment.segments, key=lambda s: (s.base_start, s.donor_start))
+    findings: list[ValidationFinding] = []
+    for left, right in zip(ordered, ordered[1:], strict=False):
+        base_gap = float(right.base_start) - float(left.base_end)
+        if abs(base_gap) > max_base_join_seconds:
+            continue
+        rewind = float(left.donor_end) - float(right.donor_start)
+        if rewind < min_rewind_seconds:
+            continue
+        findings.append(
+            ValidationFinding(
+                code="donor_rewind_seam",
+                severity=FindingSeverity.WARNING,
+                message=(
+                    f"Donor rewind {rewind:.2f}s at base "
+                    f"{format_hhmmss(left.base_end)} "
+                    f"(donor {left.donor_end:.2f}→{right.donor_start:.2f}); "
+                    "same donor phrase would play twice (not a donor-file echo)."
+                ),
+                timeline="base",
+                start=float(left.base_end),
+                end=float(right.base_start) if right.base_start > left.base_end else float(left.base_end),
+            )
+        )
+    return findings
+
+
+def graft_qa_summary_lines(findings: list[ValidationFinding]) -> list[str]:
+    """Compact agent/operator checklist from QA-oriented finding codes."""
+    codes = {
+        "placement_overlap": "placement overlaps (doubled mix)",
+        "nested_base_segment": "nested base keeps",
+        "donor_rewind_seam": "donor rewind seams (echo)",
+    }
+    counts = {code: 0 for code in codes}
+    for finding in findings:
+        if finding.code in counts:
+            counts[finding.code] += 1
+    lines = ["Graft QA checklist:"]
+    any_hit = False
+    for code, label in codes.items():
+        n = counts[code]
+        if n:
+            any_hit = True
+            lines.append(f"  {label}: {n}")
+    if not any_hit:
+        lines.append("  clean (no overlap / nest / rewind findings)")
+    return lines
+
+
 def base_coverage(
     placements: list[Placement],
     *,

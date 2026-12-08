@@ -501,6 +501,14 @@ _MISSING_MIN_BASE_SECONDS = 1.0
 _SEAM_MIN_SPEED_FACTOR = 0.98
 _SEAM_DONOR_CONTINUITY_SECONDS = 1e-3
 _SEAM_MIN_GAP_SECONDS = 1e-4
+# Adjacent base join with donor rewind/overlap → dialogue echo at the seam.
+_DONOR_REWIND_MIN_SECONDS = 0.05
+_DONOR_REWIND_BASE_JOIN_SECONDS = 0.25
+# Drop lower-confidence segments that re-claim already-placed donor audio.
+_DUPLICATE_DONOR_MIN_OVERLAP_SECONDS = 1.0
+# Match report ``placement_overlaps`` (0.05s): adjacent keep seams often leave
+# 50–100 ms base overlaps that reconstruct would ``+=``-mix (Balto/Hitch class).
+_BASE_OVERLAP_MIN_SECONDS = 0.05
 
 
 @dataclass(frozen=True)
@@ -933,6 +941,291 @@ def close_donor_continuous_seams(
             f"(min speed factor {min_speed_factor:.3f})."
         )
     return ordered, notes
+
+
+def _base_overlap_seconds(a: AlignmentSegment, b: AlignmentSegment) -> float:
+    return min(a.base_end, b.base_end) - max(a.base_start, b.base_start)
+
+
+def _donor_overlap_seconds(a: AlignmentSegment, b: AlignmentSegment) -> float:
+    return min(a.donor_end, b.donor_end) - max(a.donor_start, b.donor_start)
+
+
+def prefer_non_overlapping_base_segments(
+    segments: list[AlignmentSegment],
+    *,
+    min_overlap_seconds: float = _BASE_OVERLAP_MIN_SECONDS,
+    nest_fraction: float = 0.5,
+) -> tuple[list[AlignmentSegment], list[str]]:
+    """Drop or trim base-overlapping segments, keeping higher-confidence ones.
+
+    Sibling-recovery can nest a weak short keep inside a stronger parent;
+    reconstruct mixes with ``+=`` and doubles dialogue. Tiny boundary overlaps
+    are trimmed on the weaker side instead of deleting a long neighbor.
+    """
+    if len(segments) < 2:
+        return list(segments), []
+
+    ranked = sorted(
+        segments,
+        key=lambda s: (
+            -float(s.confidence),
+            -(float(s.base_end) - float(s.base_start)),
+            float(s.base_start),
+        ),
+    )
+    kept: list[AlignmentSegment] = []
+    notes: list[str] = []
+    dropped = 0
+    trimmed = 0
+    kept: list[AlignmentSegment] = []
+    notes: list[str] = []
+    dropped = 0
+    trimmed = 0
+    for incoming in ranked:
+        seg = incoming
+        # Chain of micro-seams (Balto): trim against every stronger neighbor,
+        # not only the first conflict, before accepting the segment.
+        while True:
+            conflict = next(
+                (
+                    other
+                    for other in kept
+                    if _base_overlap_seconds(seg, other) >= min_overlap_seconds
+                ),
+                None,
+            )
+            if conflict is None:
+                kept.append(seg)
+                break
+
+            ov = _base_overlap_seconds(seg, conflict)
+            seg_span = max(1e-9, float(seg.base_end) - float(seg.base_start))
+            if ov / seg_span >= nest_fraction:
+                dropped += 1
+                notes.append(
+                    f"Dropped nested base segment "
+                    f"{seg.base_start:.1f}-{seg.base_end:.1f}s "
+                    f"(conf={seg.confidence:.2f}; {ov / seg_span:.0%} inside "
+                    f"{conflict.base_start:.1f}-{conflict.base_end:.1f}s "
+                    f"conf={conflict.confidence:.2f})."
+                )
+                break
+
+            # Boundary overlap: trim the weaker segment out of the stronger span.
+            speed = float(seg.speed) if seg.speed > 1e-9 else 1.0
+            if float(seg.base_start) < float(conflict.base_start):
+                new_base_end = float(conflict.base_start)
+                new_donor_end = float(seg.donor_start) + speed * (
+                    new_base_end - float(seg.base_start)
+                )
+                if new_base_end - float(seg.base_start) < min_overlap_seconds:
+                    dropped += 1
+                    notes.append(
+                        f"Dropped base segment {seg.base_start:.1f}-{seg.base_end:.1f}s "
+                        f"after trim vs {conflict.base_start:.1f}-{conflict.base_end:.1f}s "
+                        f"left it too short."
+                    )
+                    break
+                candidate = AlignmentSegment(
+                    base_start=float(seg.base_start),
+                    base_end=float(new_base_end),
+                    donor_start=float(seg.donor_start),
+                    donor_end=float(new_donor_end),
+                    speed=float(seg.speed),
+                    offset_seconds=float(seg.donor_start)
+                    - speed * float(seg.base_start),
+                    confidence=float(seg.confidence),
+                    reliable=seg.reliable,
+                )
+            else:
+                new_base_start = float(conflict.base_end)
+                new_donor_start = float(seg.donor_end) - speed * (
+                    float(seg.base_end) - new_base_start
+                )
+                if float(seg.base_end) - new_base_start < min_overlap_seconds:
+                    dropped += 1
+                    notes.append(
+                        f"Dropped base segment {seg.base_start:.1f}-{seg.base_end:.1f}s "
+                        f"after trim vs {conflict.base_start:.1f}-{conflict.base_end:.1f}s "
+                        f"left it too short."
+                    )
+                    break
+                if new_donor_start < 0:
+                    dropped += 1
+                    notes.append(
+                        f"Dropped base segment {seg.base_start:.1f}-{seg.base_end:.1f}s: "
+                        f"trim would make donor_start negative."
+                    )
+                    break
+                candidate = AlignmentSegment(
+                    base_start=float(new_base_start),
+                    base_end=float(seg.base_end),
+                    donor_start=float(new_donor_start),
+                    donor_end=float(seg.donor_end),
+                    speed=float(seg.speed),
+                    offset_seconds=float(new_donor_start)
+                    - speed * float(new_base_start),
+                    confidence=float(seg.confidence),
+                    reliable=seg.reliable,
+                )
+            trimmed += 1
+            notes.append(
+                f"Trimmed base overlap of {ov:.2f}s on weaker "
+                f"{seg.base_start:.1f}-{seg.base_end:.1f}s vs "
+                f"{conflict.base_start:.1f}-{conflict.base_end:.1f}s."
+            )
+            seg = candidate
+
+    kept.sort(key=lambda s: (s.base_start, s.donor_start))
+    if dropped or trimmed:
+        notes.append(
+            f"Resolved base overlaps: dropped={dropped}, trimmed={trimmed} "
+            f"(prefer higher confidence)."
+        )
+    return kept, notes
+
+
+def resolve_donor_rewind_seams(
+    segments: list[AlignmentSegment],
+    *,
+    min_rewind_seconds: float = _DONOR_REWIND_MIN_SECONDS,
+    max_base_join_seconds: float = _DONOR_REWIND_BASE_JOIN_SECONDS,
+) -> tuple[list[AlignmentSegment], list[str]]:
+    """Remove adjacent donor rewinds/overlaps at nearly continuous base joins.
+
+    When ``left.base_end ≈ right.base_start`` but ``left.donor_end > right.donor_start``,
+    the renderer replays the overlapping donor (echoed dialogue). Advance the
+    right segment's donor/base start past the overlap; a following seam-close
+    can absorb the small base gap when donor becomes continuous.
+    """
+    if len(segments) < 2:
+        return list(segments), []
+
+    ordered = sorted(segments, key=lambda s: (s.base_start, s.donor_start))
+    notes: list[str] = []
+    fixed = 0
+
+    for i in range(len(ordered) - 1):
+        left = ordered[i]
+        right = ordered[i + 1]
+        base_gap = float(right.base_start) - float(left.base_end)
+        if abs(base_gap) > max_base_join_seconds:
+            continue
+        rewind = float(left.donor_end) - float(right.donor_start)
+        if rewind < min_rewind_seconds:
+            continue
+        speed = float(right.speed) if right.speed > 1e-9 else 1.0
+        new_donor_start = float(left.donor_end)
+        if new_donor_start >= float(right.donor_end) - 1e-6:
+            notes.append(
+                f"Skipped donor-rewind fix at base {left.base_end:.1f}s: "
+                f"overlap {rewind:.2f}s would empty the right segment."
+            )
+            continue
+        base_shift = rewind / speed
+        new_base_start = float(right.base_start) + base_shift
+        if new_base_start >= float(right.base_end) - 1e-6:
+            notes.append(
+                f"Skipped donor-rewind fix at base {left.base_end:.1f}s: "
+                f"base shift {base_shift:.2f}s would empty the right segment."
+            )
+            continue
+        new_right = AlignmentSegment(
+            base_start=float(new_base_start),
+            base_end=float(right.base_end),
+            donor_start=float(new_donor_start),
+            donor_end=float(right.donor_end),
+            speed=float(right.speed),
+            offset_seconds=float(new_donor_start) - speed * float(new_base_start),
+            confidence=float(right.confidence),
+            reliable=right.reliable,
+        )
+        ordered[i + 1] = new_right
+        fixed += 1
+        notes.append(
+            f"Resolved donor rewind at base {left.base_end:.1f}s: "
+            f"skipped {rewind:.2f}s replay "
+            f"(right donor_start {right.donor_start:.2f}→{new_donor_start:.2f}; "
+            f"base_start {right.base_start:.2f}→{new_base_start:.2f})."
+        )
+
+    if fixed:
+        notes.append(f"Resolved {fixed} adjacent donor-rewind seam(s).")
+    return ordered, notes
+
+
+def prefer_unique_donor_segments(
+    segments: list[AlignmentSegment],
+    *,
+    min_overlap_seconds: float = _DUPLICATE_DONOR_MIN_OVERLAP_SECONDS,
+    min_base_separation_seconds: float = 30.0,
+) -> tuple[list[AlignmentSegment], list[str]]:
+    """Drop segments that re-use donor far away on the base timeline.
+
+    Adjacent seam micro-overlaps are handled by :func:`resolve_donor_rewind_seams`.
+    This targets late-film thrashing where weak scraps recycle the same donor
+    phrase onto distant base times.
+    """
+    if len(segments) < 2:
+        return list(segments), []
+
+    ranked = sorted(
+        segments,
+        key=lambda s: (
+            -float(s.confidence),
+            -(float(s.base_end) - float(s.base_start)),
+            float(s.base_start),
+        ),
+    )
+    kept: list[AlignmentSegment] = []
+    notes: list[str] = []
+    dropped = 0
+    for seg in ranked:
+        seg_mid = 0.5 * (float(seg.base_start) + float(seg.base_end))
+        conflict = None
+        ov = 0.0
+        for other in kept:
+            ov = _donor_overlap_seconds(seg, other)
+            if ov <= min_overlap_seconds:
+                continue
+            other_mid = 0.5 * (float(other.base_start) + float(other.base_end))
+            if abs(seg_mid - other_mid) < min_base_separation_seconds:
+                continue
+            conflict = other
+            break
+        if conflict is not None:
+            dropped += 1
+            notes.append(
+                f"Dropped duplicate-donor segment "
+                f"base {seg.base_start:.1f}-{seg.base_end:.1f}s "
+                f"(conf={seg.confidence:.2f}; donor overlap {ov:.1f}s with "
+                f"base {conflict.base_start:.1f}-{conflict.base_end:.1f}s)."
+            )
+            continue
+        kept.append(seg)
+    kept.sort(key=lambda s: (s.base_start, s.donor_start))
+    if dropped:
+        notes.append(
+            f"Removed {dropped} duplicate-donor segment(s) "
+            f"(prefer higher confidence)."
+        )
+    return kept, notes
+
+
+def sanitize_alignment_segments(
+    segments: list[AlignmentSegment],
+) -> tuple[list[AlignmentSegment], list[str]]:
+    """Base-overlap → donor-rewind → duplicate-donor cleanup before seam close."""
+    notes: list[str] = []
+    current = list(segments)
+    current, n1 = prefer_non_overlapping_base_segments(current)
+    notes.extend(n1)
+    current, n2 = resolve_donor_rewind_seams(current)
+    notes.extend(n2)
+    current, n3 = prefer_unique_donor_segments(current)
+    notes.extend(n3)
+    return current, notes
 
 
 def subtract_base_intervals(

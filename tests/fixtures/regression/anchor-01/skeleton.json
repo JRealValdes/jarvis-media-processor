@@ -24945,11 +24945,11 @@
     },
     {
       "base_start": 2242.7003467256177,
-      "base_end": 4262.3518860808035,
+      "base_end": 4262.2700170683,
       "donor_start": 2150.920000000001,
-      "donor_end": 4087.880000000002,
+      "donor_end": 4087.8014829888402,
       "speed": 0.9590565314145302,
-      "offset_seconds": 0.04358446716598231,
+      "offset_seconds": 0.04358446716605613,
       "confidence": 0.9037996271037714,
       "reliable": true
     },
@@ -24964,12 +24964,12 @@
       "reliable": true
     },
     {
-      "base_start": 6282.1250498405,
-      "base_end": 6338.436430653973,
-      "donor_start": 6024.840000000003,
-      "donor_end": 6078.840000000003,
+      "base_start": 6282.203397811087,
+      "base_end": 6338.356270369427,
+      "donor_start": 6024.915132010713,
+      "donor_end": 6078.763130008405,
       "speed": 0.958953576983024,
-      "offset_seconds": 0.573714818833006,
+      "offset_seconds": 0.5737123448643615,
       "confidence": 0.6800343842338807,
       "reliable": true
     },
@@ -24990,6 +24990,7 @@
     "visual_pairs_in=3264",
     "replay_segments=8",
     "replay_confidence=0.906813",
-    "replay_unrelated_out=0"
+    "replay_unrelated_out=0",
+    "expected_segments refreshed after sanitize micro-seam trim (base overlap threshold 0.05s; chain trim)."
   ]
 }

@@ -1,0 +1,61 @@
+---
+description: After grafts, ask about donor Spanish audio + kit backup; per-title folders
+alwaysApply: true
+---
+
+# Graft donor audio backup
+
+After a successful **graft** (movie or series episode), offer a backup of the
+**original donor Spanish audio** plus a **rebuild kit** (frozen visual/activity
+JSON) so the graft can be redone later without the donor video file.
+
+Full procedure: `.cursor/skills/graft-donor-audio-backup/SKILL.md`.
+
+## Ask when unspecified
+
+If the user has not already said yes/no/skip for this batch:
+
+1. **Ask** whether to export donor audio + kit to the Audio Backup library.
+2. Do not assume yes or no.
+3. Honor a prior answer for the same batch unless they change it.
+
+## Canonical layout
+
+```text
+<ROOT>/Spanish Donor/
+  {Title (Year)}/
+    {Title (Year)}.spa.mp3
+    kit/
+      manifest.json
+      alignment.json
+      activity_sync.json
+      visual_match_report.json
+  {Series (Year)}/
+    Season XX/
+      {Series (Year)} - SXXEYY.spa.mp3
+      kit/
+        …
+```
+
+Default `<ROOT>`: `%USERPROFILE%\Downloads\Audio Backup`  
+NAS (when syncing): `Multimedia/Otros/Audio Backup`  
+Never under Jellyfin `Películas/` or `Series/`.
+
+Audio and `kit/` must stay **in the same title/episode folder**.
+
+## Export
+
+Use the skill script (preferred):
+
+```bash
+uv run --no-project python .cursor/skills/graft-donor-audio-backup/scripts/export_donor_backup.py \
+  --donor DONOR --align ALIGN_WS --title "Title (Year)" \
+  --root "%USERPROFILE%/Downloads/Audio Backup"
+```
+
+Also mirrors under `.jmp/donor-rebuild/<key>/` when run from the repo (gitignored).
+
+## Out of scope
+
+- Do not mux unsynced donor into the graft MKV unless asked.
+- Do not commit `.spa` / kits / `.jmp/donor-rebuild/` into git.

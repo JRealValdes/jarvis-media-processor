@@ -230,6 +230,17 @@ class Settings(BaseSettings):
         default=0.3,
         description="Minimum local curve-match score to accept a lock or resume.",
     )
+    alignment_activity_pair_min_score: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum activity-sync / curve-walk lock score required to emit "
+            "activity TimePairs into visual-first estimate. Weaker locks still "
+            "drive surplus/missing detection but must not pollute piecewise "
+            "evidence (avoids offset≈0 false peaks → jumps / chipmunk speeds)."
+        ),
+    )
     alignment_unrelated_lag_jump_seconds: float = Field(
         default=2.0,
         description="Legacy setting; curve walk expands offsets itself.",
@@ -313,8 +324,33 @@ class Settings(BaseSettings):
         ge=0.0,
         description=(
             "Second fine-warp pass search radius on the already-warped audio "
-            "(0 disables). Trims tenths-of-a-second residual after the coarse "
+            "(0 disables). Trims tenths-of-a-second residual after the dense "
             "±max_lag pass; keep this a narrow polish band."
+        ),
+    )
+    fine_warp_coarse_max_lag_seconds: float = Field(
+        default=3.0,
+        ge=0.0,
+        description=(
+            "Sparse wide-lag probe cap before dense residual search. When the "
+            "gated probe finds a near-constant residual outside ±max_lag, apply "
+            "that constant bias once then dense±max_lag (avoids widening every "
+            "dense window). Set ≤ fine_warp_max_lag_seconds (or 0) to disable."
+        ),
+    )
+    fine_warp_coarse_step_seconds: float = Field(
+        default=30.0,
+        gt=0.0,
+        description="Step between sparse coarse-lag probe window centers.",
+    )
+    fine_warp_edge_saturation_trigger: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum fraction of trusted coarse probes with |lag| near/beyond "
+            "dense max_lag required (with a large robust median) to escalate "
+            "the constant bias. Quiet small-residual titles stay dense-only."
         ),
     )
 

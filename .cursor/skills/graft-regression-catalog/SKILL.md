@@ -71,6 +71,10 @@ uv run pytest tests/test_regression_curve_walk.py -m slow -q
    on the active feature branch; do not commit until the user confirms if
    incremental-commits rules require it.
 
+7. If the user wants donor audio backup (or already said yes for the batch),
+   also run `.cursor/skills/graft-donor-audio-backup` — per-title folder with
+   `.spa` + `kit/` under `Audio Backup/Spanish Donor/` (and `.jmp` mirror).
+
 ## Detection heuristics (agent)
 
 Treat as “attempted OK / ready for listen” when you have just:

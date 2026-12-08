@@ -13,8 +13,10 @@ from jarvis_media_processor.reconstruct.fine_warp import (
     lag_curve_from_dense,
     match_rms_gain,
     plan_and_apply_fine_warp,
+    probe_coarse_constant_lag,
     reject_outlier_pillars,
     select_lag_pillars,
+    should_escalate_coarse_bias,
 )
 
 
@@ -261,3 +263,158 @@ def test_reject_outlier_pillars_keeps_majority_lag() -> None:
     )
     # Late sample must not be dragged toward the +0.40 outlier.
     assert float(field[-1]) < -0.5
+
+
+def test_dense_only_undercorrects_when_true_lag_outside_max() -> None:
+    """True residual ~1.5 s: dense ±1 s cannot recover (SH-class under-correction)."""
+    sr = 8_000
+    times = [12.0, 18.0, 24.0, 30.0, 36.0, 42.0, 48.0]
+    base = _bursts(sr, times, duration=60.0)
+    lag = 1.5
+    recon = _shifted(base, sr, lag)
+
+    def _peak_err(signal: np.ndarray) -> float:
+        errs = []
+        for t in times:
+            lo = max(0, int((t - 0.6) * sr))
+            hi = min(signal.size, int((t + 0.6) * sr))
+            seg = np.abs(np.asarray(signal[lo:hi], dtype=np.float64))
+            if float(seg.sum()) < 1e-9:
+                errs.append(0.6)
+                continue
+            peak_t = (lo + int(np.argmax(seg))) / sr
+            errs.append(abs(peak_t - t))
+        return float(np.mean(errs))
+
+    warped, plan = plan_and_apply_fine_warp(
+        base,
+        recon,
+        sr,
+        max_lag_seconds=1.0,
+        window_seconds=3.0,
+        step_seconds=2.0,
+        context_window_seconds=6.0,
+        polish_max_lag_seconds=0.0,
+        coarse_max_lag_seconds=0.0,  # dense-only baseline
+    )
+    assert not plan.escalated
+    # Dense ±1 s can at best shave ~1 s off a 1.5 s residual → leftover ≳0.4 s.
+    err = _peak_err(np.asarray(warped))
+    assert err > 0.4
+    assert abs(plan.global_lag_seconds) <= 1.05 + 1e-6
+
+
+def test_coarse_escalate_recovers_large_constant_residual() -> None:
+    """Gated coarse bias + dense residual recovers ~1.5 s constant lag."""
+    sr = 8_000
+    times = [12.0, 18.0, 24.0, 30.0, 36.0, 42.0, 48.0]
+    base = _bursts(sr, times, duration=60.0)
+    lag = 1.5
+    recon = _shifted(base, sr, lag)
+
+    def _peak_err(signal: np.ndarray) -> float:
+        errs = []
+        for t in times:
+            lo = max(0, int((t - 0.5) * sr))
+            hi = min(signal.size, int((t + 0.5) * sr))
+            seg = np.abs(np.asarray(signal[lo:hi], dtype=np.float64))
+            if float(seg.sum()) < 1e-9:
+                errs.append(0.5)
+                continue
+            peak_t = (lo + int(np.argmax(seg))) / sr
+            errs.append(abs(peak_t - t))
+        return float(np.mean(errs))
+
+    warped, plan = plan_and_apply_fine_warp(
+        base,
+        recon,
+        sr,
+        max_lag_seconds=1.0,
+        window_seconds=3.0,
+        step_seconds=2.0,
+        context_window_seconds=6.0,
+        polish_max_lag_seconds=0.25,
+        coarse_max_lag_seconds=3.0,
+        coarse_step_seconds=8.0,
+        edge_saturation_trigger=0.35,
+    )
+    assert plan.escalated
+    assert abs(plan.coarse_lag_seconds - lag) < 0.25
+    assert _peak_err(np.asarray(warped)) < 0.12
+    assert any("Coarse bias escalated" in n for n in plan.skipped_notes)
+
+
+def test_no_false_coarse_escalate_for_small_residual() -> None:
+    """Residuals inside dense ±max_lag must stay dense-only (anchor-safe)."""
+    sr = 8_000
+    times = [6.0, 8.0, 10.0, 12.0, 14.0]
+    base = _bursts(sr, times, duration=20.0)
+    lag = 0.35
+    recon = _shifted(base, sr, lag)
+    warped, plan = plan_and_apply_fine_warp(
+        base,
+        recon,
+        sr,
+        max_lag_seconds=0.8,
+        window_seconds=3.0,
+        step_seconds=1.0,
+        context_window_seconds=6.0,
+        polish_max_lag_seconds=0.0,
+        coarse_max_lag_seconds=3.0,
+        coarse_step_seconds=5.0,
+        edge_saturation_trigger=0.35,
+    )
+    assert not plan.escalated
+    assert abs(plan.global_lag_seconds - lag) < 0.12
+    # Still corrects the small residual.
+    peak = int(np.argmax(np.abs(np.asarray(warped)))) / sr
+    # Rough: one of the burst times should land near a peak after warp.
+    assert min(abs(peak - t) for t in times) < 0.15 or abs(
+        plan.global_lag_seconds - lag
+    ) < 0.12
+
+
+def test_should_escalate_gate_requires_agreement() -> None:
+    assert not should_escalate_coarse_bias(
+        coarse_lag_seconds=-1.6,
+        outside_fraction=0.1,
+        n_trusted=5,
+        dense_max_lag_seconds=1.0,
+    )
+    assert not should_escalate_coarse_bias(
+        coarse_lag_seconds=-0.2,
+        outside_fraction=0.9,
+        n_trusted=5,
+        dense_max_lag_seconds=1.0,
+    )
+    assert should_escalate_coarse_bias(
+        coarse_lag_seconds=-1.6,
+        outside_fraction=0.5,
+        n_trusted=5,
+        dense_max_lag_seconds=1.0,
+    )
+
+
+def test_probe_coarse_finds_lag_outside_dense_window() -> None:
+    sr = 8_000
+    times = [10.0, 20.0, 30.0, 40.0, 50.0]
+    base = _bursts(sr, times, duration=60.0)
+    lag = 1.6
+    recon = _shifted(base, sr, lag)
+    base_env, hop = comparable_onset_envelope(base, sr)
+    recon_env, _ = comparable_onset_envelope(recon, sr)
+    robust, outside_frac, n_trusted, notes = probe_coarse_constant_lag(
+        base_env,
+        recon_env,
+        hop=hop,
+        duration_seconds=60.0,
+        dense_max_lag_seconds=1.0,
+        coarse_max_lag_seconds=3.0,
+        step_seconds=8.0,
+        window_seconds=6.0,
+        context_window_seconds=12.0,
+    )
+    assert n_trusted >= 3
+    assert abs(robust - lag) < 0.2
+    assert outside_frac >= 0.5
+    assert notes

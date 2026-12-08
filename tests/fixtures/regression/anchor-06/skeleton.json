@@ -15081,16 +15081,6 @@
       "reliable": true
     },
     {
-      "base_start": 189.32,
-      "base_end": 195.32,
-      "donor_start": 194.32,
-      "donor_end": 200.32,
-      "speed": 1.0,
-      "offset_seconds": 5.0,
-      "confidence": 0.35943749999999997,
-      "reliable": false
-    },
-    {
       "base_start": 195.32,
       "base_end": 208.32,
       "donor_start": 200.32,
@@ -15131,16 +15121,6 @@
       "reliable": true
     },
     {
-      "base_start": 1463.0,
-      "base_end": 1476.0,
-      "donor_start": 1468.0,
-      "donor_end": 1481.0,
-      "speed": 1.0,
-      "offset_seconds": 5.0,
-      "confidence": 0.5034550337542365,
-      "reliable": true
-    },
-    {
       "base_start": 1476.0,
       "base_end": 1499.0,
       "donor_start": 1481.0,
@@ -15161,52 +15141,32 @@
       "reliable": true
     },
     {
-      "base_start": 2034.3,
-      "base_end": 2570.6,
-      "donor_start": 2040.3,
+      "base_start": 2035.3,
+      "base_end": 2571.051120849486,
+      "donor_start": 2041.3,
       "donor_end": 2576.6,
-      "speed": 1.0,
-      "offset_seconds": 6.0,
+      "speed": 0.9991579656449984,
+      "offset_seconds": 7.7137925227348205,
       "confidence": 0.7982019019524179,
       "reliable": true
     },
     {
-      "base_start": 2373.0,
-      "base_end": 2571.1,
-      "donor_start": 2378.25,
-      "donor_end": 2576.35,
-      "speed": 1.0,
-      "offset_seconds": 5.25,
-      "confidence": 0.606460809040783,
-      "reliable": true
-    },
-    {
-      "base_start": 2571.1,
-      "base_end": 2629.1,
+      "base_start": 2571.051120849486,
+      "base_end": 2629.18896737748,
       "donor_start": 2576.6,
       "donor_end": 2634.6,
-      "speed": 1.0,
-      "offset_seconds": 5.5,
+      "speed": 0.9976289708644845,
+      "offset_seconds": 11.644916266947803,
       "confidence": 0.6501086215698262,
       "reliable": true
     },
     {
-      "base_start": 2629.1,
-      "base_end": 2787.0,
-      "donor_start": 2634.35,
-      "donor_end": 2792.25,
-      "speed": 1.0,
-      "offset_seconds": 5.25,
-      "confidence": 0.5985647372147875,
-      "reliable": true
-    },
-    {
-      "base_start": 2629.6,
+      "base_start": 2629.18896737748,
       "base_end": 2897.788,
       "donor_start": 2634.6,
       "donor_end": 2902.788,
-      "speed": 1.0,
-      "offset_seconds": 5.0,
+      "speed": 0.998469716668348,
+      "offset_seconds": 9.434436675061079,
       "confidence": 0.9354210889004518,
       "reliable": true
     },
@@ -15235,7 +15195,7 @@
     "Packed from align workspace; expected_segments from current detect_alignment_from_artifacts (refine_audio_offset=False).",
     "unrelated/missing on the skeleton are replay *inputs* (activity_sync); expected_segments are post-bridge outputs.",
     "visual_pairs_in=1853",
-    "replay_segments=18",
+    "replay_segments=14",
     "replay_confidence=0.815718",
     "replay_unrelated_out=0"
   ]

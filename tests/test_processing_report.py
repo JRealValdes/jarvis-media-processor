@@ -24,7 +24,10 @@ from jarvis_media_processor.report.build import (
 from jarvis_media_processor.report.models import FindingSeverity
 from jarvis_media_processor.report.validate import (
     base_coverage,
+    donor_rewind_seam_findings,
     duration_mismatch_finding,
+    graft_qa_summary_lines,
+    nested_base_segment_findings,
     placement_overlaps,
 )
 
@@ -75,6 +78,77 @@ def test_placement_overlaps_detected() -> None:
     ]
     findings = placement_overlaps(placements)
     assert any(f.code == "placement_overlap" for f in findings)
+
+
+def test_nested_base_segment_finding() -> None:
+    doc = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[
+            _seg(0.0, 100.0, confidence=0.9),
+            _seg(40.0, 60.0, confidence=0.5),
+        ],
+    )
+    findings = nested_base_segment_findings(doc)
+    assert any(f.code == "nested_base_segment" for f in findings)
+
+
+def test_donor_rewind_seam_finding() -> None:
+    doc = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[
+            AlignmentSegment(
+                base_start=0.0,
+                base_end=10.0,
+                donor_start=0.0,
+                donor_end=10.5,
+                speed=1.0,
+                offset_seconds=0.0,
+                confidence=0.9,
+            ),
+            AlignmentSegment(
+                base_start=10.0,
+                base_end=20.0,
+                donor_start=10.0,
+                donor_end=20.0,
+                speed=1.0,
+                offset_seconds=0.0,
+                confidence=0.9,
+            ),
+        ],
+    )
+    findings = donor_rewind_seam_findings(doc)
+    assert any(f.code == "donor_rewind_seam" for f in findings)
+    assert any("rewind" in f.message.lower() for f in findings)
+
+
+def test_graft_qa_summary_and_report_file(tmp_path: Path) -> None:
+    doc = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[
+            _seg(0.0, 100.0, confidence=0.9),
+            _seg(40.0, 60.0, confidence=0.5),
+        ],
+    )
+    result = _result(
+        [
+            Placement(base_start=0.0, base_end=100.0, donor_start=0.0, donor_end=100.0),
+            Placement(base_start=40.0, base_end=60.0, donor_start=40.0, donor_end=60.0),
+        ],
+        duration=100.0,
+    )
+    report = build_processing_report(doc, result, base_duration=100.0)
+    assert "nested_base_segments" in report.review_reasons
+    assert any("Graft QA checklist" in n for n in report.notes)
+    path = write_processing_report(report, tmp_path)
+    assert path.is_file()
+    qa = tmp_path / "graft_qa.json"
+    assert qa.is_file()
+    assert "nested_base_segment" in qa.read_text(encoding="utf-8")
+    lines = graft_qa_summary_lines(report.findings)
+    assert any("nested base keeps" in line for line in lines)
 
 
 def test_unexplained_gap_vs_missing_base() -> None:

@@ -54,6 +54,9 @@ def _knots_as_dicts(knots: list[LagKnot]) -> list[dict[str, float]]:
 def _write_plan_json(path: Path, plan: FineWarpPlan) -> None:
     payload = {
         "global_lag_seconds": plan.global_lag_seconds,
+        "coarse_lag_seconds": plan.coarse_lag_seconds,
+        "escalated": plan.escalated,
+        "edge_saturation_fraction": plan.edge_saturation_fraction,
         "knots": _knots_as_dicts(plan.knots),
         "skipped_notes": list(plan.skipped_notes),
     }
@@ -119,6 +122,9 @@ def fine_warp_reconstructed_audio(
         band_low_hz=cfg.fine_warp_band_low_hz,
         band_high_hz=cfg.fine_warp_band_high_hz,
         polish_max_lag_seconds=cfg.fine_warp_polish_max_lag_seconds,
+        coarse_max_lag_seconds=cfg.fine_warp_coarse_max_lag_seconds,
+        coarse_step_seconds=cfg.fine_warp_coarse_step_seconds,
+        edge_saturation_trigger=cfg.fine_warp_edge_saturation_trigger,
     )
 
     rms_gain = 1.0

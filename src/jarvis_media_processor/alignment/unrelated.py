@@ -262,30 +262,48 @@ def apply_unrelated_to_document(
     missing_base: list[TimelineInterval] | None = None,
     min_duration: float = 0.05,
 ) -> AlignmentDocument:
-    """Attach unrelated donor (and optional missing-base) intervals; carve segments."""
+    """Attach trusted unrelated-donor / missing-base intervals; carve segments.
+
+    Only ``intervals`` (curve-walk / explicitly passed surplus) are carved out of
+    placements. Piecewise-inferred ``doc.unrelated_donor_intervals`` are
+    diagnostic only — merging them into the carve set destroyed coverage when
+    detect invoked this helper solely because ``missing_base`` was non-empty.
+    """
     if not intervals and not missing_base:
         return doc
-    merged = merge_timeline_intervals(
-        list(doc.unrelated_donor_intervals) + list(intervals or [])
-    )
-    doc.unrelated_donor_intervals = merged
+    diagnostic = list(doc.unrelated_donor_intervals)
+    trusted = merge_timeline_intervals(list(intervals or []))
+    doc.unrelated_donor_intervals = trusted
     if missing_base:
         doc.missing_base_intervals = merge_timeline_intervals(
             list(doc.missing_base_intervals) + list(missing_base)
         )
-    if merged:
+    notes = list(doc.notes)
+    if trusted:
         doc.segments = carve_segments_excluding_donor(
-            doc.segments, merged, min_duration=min_duration
+            doc.segments, trusted, min_duration=min_duration
         )
-        doc.notes = list(doc.notes) + [
-            f"Excluded {len(merged)} unrelated donor span(s) via curve walk."
-        ]
+        notes.append(
+            f"Excluded {len(trusted)} unrelated donor span(s) via curve walk."
+        )
+    if diagnostic and not trusted:
+        notes.append(
+            f"Retained {len(diagnostic)} piecewise-inferred unrelated span(s) "
+            "as diagnostics (not carved)."
+        )
+    elif diagnostic and trusted:
+        notes.append(
+            f"Ignored {len(diagnostic)} piecewise-inferred unrelated span(s) "
+            "for carving (diagnostics only)."
+        )
+    doc.notes = notes
     doc.evidence = {
         **doc.evidence,
-        "unrelated_donor_spans": len(merged),
+        "unrelated_donor_spans": len(trusted),
         "unrelated_donor_seconds": round(
-            sum(i.end - i.start for i in merged), 3
+            sum(i.end - i.start for i in trusted), 3
         ),
         "missing_base_spans": len(doc.missing_base_intervals),
+        "piecewise_unrelated_spans_diagnostic": len(diagnostic),
     }
     return doc

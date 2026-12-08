@@ -14000,16 +14000,6 @@
       "reliable": true
     },
     {
-      "base_start": 2948.0,
-      "base_end": 2978.0,
-      "donor_start": 2953.0,
-      "donor_end": 2983.0,
-      "speed": 1.0,
-      "offset_seconds": 5.0,
-      "confidence": 0.5066443240774454,
-      "reliable": true
-    },
-    {
       "base_start": 2990.600000000001,
       "base_end": 3007.600000000001,
       "donor_start": 2995.600000000001,
@@ -14034,7 +14024,7 @@
     "Packed from align workspace; expected_segments from current detect_alignment_from_artifacts (refine_audio_offset=False).",
     "unrelated/missing on the skeleton are replay *inputs* (activity_sync); expected_segments are post-bridge outputs.",
     "visual_pairs_in=1702",
-    "replay_segments=6",
+    "replay_segments=5",
     "replay_confidence=0.891613",
     "replay_unrelated_out=1"
   ]
