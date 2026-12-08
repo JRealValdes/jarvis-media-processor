@@ -22,9 +22,17 @@ from jarvis_media_processor.alignment.estimate import (
     bridge_surplus_donor_gaps,
     close_donor_continuous_seams,
     fit_speed_offset,
+    prefer_non_overlapping_base_segments,
+    prefer_unique_donor_segments,
+    resolve_donor_rewind_seams,
+    sanitize_alignment_segments,
     subtract_base_intervals,
 )
-from jarvis_media_processor.alignment.detect import detect_alignment_from_artifacts
+from jarvis_media_processor.alignment.curve_walk import CurveLock
+from jarvis_media_processor.alignment.detect import (
+    _timing_hints_from_locks,
+    detect_alignment_from_artifacts,
+)
 from jarvis_media_processor.alignment.evidence import TimePair, landmark_time_pairs
 from jarvis_media_processor.alignment.models import AlignmentSegment, TimelineInterval
 from jarvis_media_processor.audio.models import AcousticLandmark, AudioAnalysisArtifact
@@ -911,6 +919,194 @@ def test_close_donor_continuous_seam_ignores_donor_discontinuity() -> None:
     assert not any("Closed donor-continuous seam" in n for n in notes)
 
 
+def test_prefer_non_overlapping_base_keeps_higher_confidence() -> None:
+    """Nested weak keep inside a strong parent must be dropped (SH-class)."""
+    parent = AlignmentSegment(
+        base_start=2364.0,
+        base_end=3151.0,
+        donor_start=2269.0,
+        donor_end=3026.0,
+        speed=0.96,
+        offset_seconds=0.0,
+        confidence=0.72,
+        reliable=True,
+    )
+    nested = AlignmentSegment(
+        base_start=3046.0,
+        base_end=3130.0,
+        donor_start=2924.0,
+        donor_end=3005.0,
+        speed=0.96,
+        offset_seconds=0.0,
+        confidence=0.50,
+        reliable=True,
+    )
+    out, notes = prefer_non_overlapping_base_segments([parent, nested])
+    assert len(out) == 1
+    assert out[0].base_start == pytest.approx(2364.0)
+    assert any("Dropped nested base segment" in n for n in notes)
+
+
+def test_prefer_non_overlapping_trims_adjacent_micro_overlap() -> None:
+    """Balto/Hitch-class: ~50–100 ms base seam overlap with abutting donor."""
+    left = AlignmentSegment(
+        base_start=5640.242,
+        base_end=6367.698,
+        donor_start=5409.88,
+        donor_end=6107.36,
+        speed=0.958794,
+        offset_seconds=5409.88 - 0.958794 * 5640.242,
+        confidence=0.92,
+        reliable=True,
+    )
+    right = AlignmentSegment(
+        base_start=6367.602,
+        base_end=7095.046,
+        donor_start=6107.36,
+        donor_end=6804.84,
+        speed=0.958809,
+        offset_seconds=6107.36 - 0.958809 * 6367.602,
+        confidence=0.69,
+        reliable=True,
+    )
+    overlap = min(left.base_end, right.base_end) - max(left.base_start, right.base_start)
+    assert overlap == pytest.approx(0.096, abs=1e-3)
+
+    out, notes = prefer_non_overlapping_base_segments([left, right])
+    assert len(out) == 2
+    out = sorted(out, key=lambda s: s.base_start)
+    seam_ov = min(out[0].base_end, out[1].base_end) - max(
+        out[0].base_start, out[1].base_start
+    )
+    assert seam_ov < 0.05
+    assert any("Trimmed base overlap" in n for n in notes)
+
+
+def test_prefer_non_overlapping_trims_chained_micro_seams() -> None:
+    """Two adjacent micro-overlaps (Balto) must both clear, not only the first."""
+    a = AlignmentSegment(
+        base_start=0.8,
+        base_end=3273.027,
+        donor_start=0.0,
+        donor_end=3138.08,
+        speed=0.959,
+        offset_seconds=0.0 - 0.959 * 0.8,
+        confidence=0.93,
+        reliable=True,
+    )
+    b = AlignmentSegment(
+        base_start=3272.974,
+        base_end=3330.409,
+        donor_start=3138.08,
+        donor_end=3193.16,
+        speed=0.959,
+        offset_seconds=3138.08 - 0.959 * 3272.974,
+        confidence=0.69,
+        reliable=True,
+    )
+    c = AlignmentSegment(
+        base_start=3330.357,
+        base_end=3847.613,
+        donor_start=3193.16,
+        donor_end=3689.16,
+        speed=0.959,
+        offset_seconds=3193.16 - 0.959 * 3330.357,
+        confidence=0.92,
+        reliable=True,
+    )
+    out, notes = prefer_non_overlapping_base_segments([a, b, c])
+    assert len(out) == 3
+    ordered = sorted(out, key=lambda s: s.base_start)
+    for left, right in zip(ordered, ordered[1:], strict=False):
+        ov = min(left.base_end, right.base_end) - max(left.base_start, right.base_start)
+        assert ov < 0.05
+    assert sum(1 for n in notes if "Trimmed base overlap" in n) >= 2
+
+
+def test_resolve_donor_rewind_skips_replay_at_abutting_base() -> None:
+    """Abutting base with donor rewind → advance right (TIG echo at seam)."""
+    left = AlignmentSegment(
+        base_start=4362.0,
+        base_end=4486.0,
+        donor_start=4064.10,
+        donor_end=4183.93,
+        speed=0.9664,
+        offset_seconds=4064.10 - 0.9664 * 4362.0,
+        confidence=1.0,
+        reliable=True,
+    )
+    right = AlignmentSegment(
+        base_start=4486.0,
+        base_end=4629.5,
+        donor_start=4183.07,
+        donor_end=4321.45,
+        speed=0.9643,
+        offset_seconds=4183.07 - 0.9643 * 4486.0,
+        confidence=1.0,
+        reliable=True,
+    )
+    out, notes = resolve_donor_rewind_seams([left, right])
+    assert out[0].donor_end == pytest.approx(4183.93)
+    assert out[1].donor_start == pytest.approx(4183.93)
+    assert out[1].base_start > 4486.0
+    assert any("Resolved donor rewind" in n for n in notes)
+    # No remaining donor overlap at the seam.
+    assert out[1].donor_start >= out[0].donor_end - 1e-6
+
+
+def test_prefer_unique_donor_drops_weaker_reuse() -> None:
+    strong = AlignmentSegment(
+        base_start=100.0,
+        base_end=200.0,
+        donor_start=80.0,
+        donor_end=180.0,
+        speed=1.0,
+        offset_seconds=-20.0,
+        confidence=0.9,
+        reliable=True,
+    )
+    weak_reuse = AlignmentSegment(
+        base_start=300.0,
+        base_end=310.0,
+        donor_start=90.0,
+        donor_end=100.0,
+        speed=1.0,
+        offset_seconds=-210.0,
+        confidence=0.65,
+        reliable=True,
+    )
+    out, notes = prefer_unique_donor_segments([strong, weak_reuse])
+    assert len(out) == 1
+    assert out[0].base_start == pytest.approx(100.0)
+    assert any("duplicate-donor" in n for n in notes)
+
+
+def test_sanitize_runs_overlap_then_rewind() -> None:
+    parent = AlignmentSegment(
+        base_start=0.0,
+        base_end=100.0,
+        donor_start=0.0,
+        donor_end=100.0,
+        speed=1.0,
+        offset_seconds=0.0,
+        confidence=0.9,
+        reliable=True,
+    )
+    nested = AlignmentSegment(
+        base_start=40.0,
+        base_end=60.0,
+        donor_start=40.0,
+        donor_end=60.0,
+        speed=1.0,
+        offset_seconds=0.0,
+        confidence=0.4,
+        reliable=True,
+    )
+    out, notes = sanitize_alignment_segments([parent, nested])
+    assert len(out) == 1
+    assert any("nested base segment" in n for n in notes)
+
+
 def test_bridge_surplus_skipped_when_neighbor_affines_disagree() -> None:
     """True mid-roll ads: neighbors disagree on mapped base → do not bridge."""
     left = AlignmentSegment(
@@ -1193,3 +1389,26 @@ def test_map_keep_preserves_all_anchor_01_and_02_baseline_segments() -> None:
             seg.donor_end - seg.donor_start,
             speed=speed,
         )
+
+
+def test_timing_hints_drop_weak_curve_walk_locks() -> None:
+    locks = [
+        CurveLock(
+            base_time=10.0,
+            donor_time=10.0,
+            speed=1.0,
+            offset_seconds=0.0,
+            score=0.37,
+        ),
+        CurveLock(
+            base_time=100.0,
+            donor_time=4.0,
+            speed=1.0,
+            offset_seconds=-96.0,
+            score=0.72,
+        ),
+    ]
+    hints = _timing_hints_from_locks(locks, min_score=0.5)
+    assert len(hints) == 1
+    assert hints[0].offset_seconds == pytest.approx(-96.0)
+

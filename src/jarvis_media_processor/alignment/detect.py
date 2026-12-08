@@ -10,6 +10,7 @@ import numpy as np
 
 from jarvis_media_processor.alignment.activity_sync import (
     ActivitySyncResult,
+    activity_sync_trusted_for_pairs,
     activity_time_pairs,
     estimate_speed_offset_activity,
 )
@@ -22,6 +23,7 @@ from jarvis_media_processor.alignment.estimate import (
     close_donor_continuous_seams,
     estimate_alignment,
     estimate_alignment_visual_first,
+    sanitize_alignment_segments,
     subtract_base_intervals,
 )
 from jarvis_media_processor.alignment.evidence import (
@@ -94,19 +96,31 @@ def _envelope_from_report(
     )
 
 
-def _timing_hints_from_locks(locks: list[CurveLock] | None) -> list[ChunkTimingHint]:
-    """Convert curve-walk locks into chunk recovery hints."""
+def _timing_hints_from_locks(
+    locks: list[CurveLock] | None,
+    *,
+    min_score: float = 0.5,
+) -> list[ChunkTimingHint]:
+    """Convert trusted curve-walk locks into chunk recovery hints.
+
+    Weak locks are omitted — the same gate as activity TimePairs — so a
+    low-score offset≈0 lock cannot steer per-chunk recovery.
+    """
     if not locks:
         return []
-    return [
-        ChunkTimingHint(
-            speed=float(lock.speed),
-            offset_seconds=float(lock.offset_seconds),
-            score=float(lock.score),
-            donor_time=float(lock.donor_time),
+    hints: list[ChunkTimingHint] = []
+    for lock in locks:
+        if float(lock.score) < float(min_score):
+            continue
+        hints.append(
+            ChunkTimingHint(
+                speed=float(lock.speed),
+                offset_seconds=float(lock.offset_seconds),
+                score=float(lock.score),
+                donor_time=float(lock.donor_time),
+            )
         )
-        for lock in locks
-    ]
+    return hints
 
 
 def detect_alignment_from_artifacts(
@@ -131,6 +145,7 @@ def detect_alignment_from_artifacts(
     audio_refine_window_seconds: float = 2.0,
     audio_refine_min_score: float = 0.05,
     refine_audio_offset: bool = True,
+    activity_pair_min_score: float = 0.5,
 ) -> AlignmentDocument:
     """Run visual-first escalating sync using precomputed analysis artifacts."""
     excluded = [
@@ -165,7 +180,9 @@ def detect_alignment_from_artifacts(
             speed_min=speed_min,
             speed_max=speed_max,
             donor_exclude=excluded or None,
-            timing_hints=_timing_hints_from_locks(walk_locks),
+            timing_hints=_timing_hints_from_locks(
+                walk_locks, min_score=activity_pair_min_score
+            ),
         )
     else:
         doc = estimate_alignment(
@@ -233,6 +250,20 @@ def detect_alignment_from_artifacts(
             logger.info("%s", note)
     elif missing_notes:
         doc.notes = list(doc.notes) + missing_notes
+
+    # Drop nested base keeps, fix adjacent donor rewinds, drop duplicate donor.
+    sanitized, sanitize_notes = sanitize_alignment_segments(doc.segments)
+    if sanitize_notes:
+        doc.segments = sanitized
+        doc.notes = list(doc.notes) + sanitize_notes
+        evidence = dict(doc.evidence)
+        evidence["sanitized_segment_notes"] = len(sanitize_notes)
+        doc.evidence = evidence
+        for note in sanitize_notes:
+            if note.startswith(
+                ("Dropped ", "Resolved ", "Removed ", "Skipped donor-rewind")
+            ):
+                logger.info("%s", note)
 
     # Donor-continuous base seams: slow both neighbors by one common factor.
     closed_segments, seam_notes = close_donor_continuous_seams(doc.segments)
@@ -356,6 +387,8 @@ def _activity_pairs_from_report(
     pairs: list[TimePair] = []
     sync = coarse
     best_chunk_score = -1.0
+    min_pair_score = float(cfg.alignment_activity_pair_min_score)
+    skipped_weak_chunks = 0
     for start, end in chunks:
         chunk = slice_envelope(donor_env, start, end)
         if chunk is None:
@@ -375,13 +408,34 @@ def _activity_pairs_from_report(
                 speed_min=cfg.alignment_speed_min,
                 speed_max=cfg.alignment_speed_max,
             )
-        chunk_pairs = activity_time_pairs(base_env, chunk, sync=chunk_sync)
-        pairs.extend(chunk_pairs)
+        if activity_sync_trusted_for_pairs(chunk_sync, min_score=min_pair_score):
+            pairs.extend(activity_time_pairs(base_env, chunk, sync=chunk_sync))
+        else:
+            skipped_weak_chunks += 1
+            walk_notes.append(
+                f"Skipped activity pairs for donor {start:.1f}-{end:.1f}s "
+                f"(score={chunk_sync.score:.3f} < {min_pair_score:.2f}; "
+                f"method={chunk_sync.method})."
+            )
         if chunk_sync.score > best_chunk_score:
             best_chunk_score = chunk_sync.score
             sync = chunk_sync
     if not chunks:
-        pairs = activity_time_pairs(base_env, donor_env, sync=sync)
+        if activity_sync_trusted_for_pairs(sync, min_score=min_pair_score):
+            pairs = activity_time_pairs(base_env, donor_env, sync=sync)
+        else:
+            skipped_weak_chunks += 1
+            walk_notes.append(
+                f"Skipped activity pairs for full donor "
+                f"(score={sync.score:.3f} < {min_pair_score:.2f}; "
+                f"method={sync.method})."
+            )
+    if skipped_weak_chunks:
+        logger.info(
+            "Gated %d weak activity chunk(s) below pair min_score=%.2f",
+            skipped_weak_chunks,
+            min_pair_score,
+        )
     logger.info(
         "Activity sync method=%s speed=%.4f offset=%.3fs score=%.3f pairs=%d "
         "unrelated=%d missing_base=%d chunks=%d",
@@ -519,6 +573,7 @@ def detect_alignment(
         audio_refine_window_seconds=cfg.alignment_audio_refine_window_seconds,
         audio_refine_min_score=cfg.alignment_audio_refine_min_score,
         refine_audio_offset=bool(visual_matches or activity_pairs),
+        activity_pair_min_score=cfg.alignment_activity_pair_min_score,
     )
     if walk_notes:
         # Keep decision trail on the alignment doc (also in activity_sync.json).

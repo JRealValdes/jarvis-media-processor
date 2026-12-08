@@ -26,6 +26,20 @@ class ActivitySyncResult:
     method: str
 
 
+def activity_sync_trusted_for_pairs(
+    sync: ActivitySyncResult,
+    *,
+    min_score: float,
+) -> bool:
+    """True when an activity lock is strong enough to emit evidence pairs.
+
+    Weak locks (common cross-encode false peaks near offset≈0) must not be
+    merged into visual-first piecewise as ``video_activity_*`` pairs — they
+    create offset discontinuities and wild local speeds at reconstruct.
+    """
+    return float(sync.score) >= float(min_score)
+
+
 def _resample_to_period(
     envelope: ActivityEnvelope,
     period: float,

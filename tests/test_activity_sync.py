@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from jarvis_media_processor.alignment.activity_sync import (
+    ActivitySyncResult,
+    activity_sync_trusted_for_pairs,
     activity_time_pairs,
     estimate_offset_crosscorr,
     estimate_speed_offset_activity,
@@ -102,3 +104,15 @@ def test_activity_time_pairs_follow_sync_model() -> None:
     assert all(p.source.startswith("video_activity") for p in pairs)
     mean_off = float(np.mean([p.donor_time - p.base_time for p in pairs]))
     assert mean_off == pytest.approx(8.0, abs=1.5)
+
+
+def test_activity_sync_trusted_for_pairs_gates_weak_locks() -> None:
+    """Weak offset≈0 locks must not become visual-first evidence pairs."""
+    weak = ActivitySyncResult(
+        speed=1.0, offset_seconds=0.0, score=0.37, method="curve_walk_lock"
+    )
+    strong = ActivitySyncResult(
+        speed=1.0, offset_seconds=-96.0, score=0.72, method="curve_walk_lock"
+    )
+    assert not activity_sync_trusted_for_pairs(weak, min_score=0.5)
+    assert activity_sync_trusted_for_pairs(strong, min_score=0.5)

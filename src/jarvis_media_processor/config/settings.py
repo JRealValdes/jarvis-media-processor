@@ -230,6 +230,17 @@ class Settings(BaseSettings):
         default=0.3,
         description="Minimum local curve-match score to accept a lock or resume.",
     )
+    alignment_activity_pair_min_score: float = Field(
+        default=0.5,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Minimum activity-sync / curve-walk lock score required to emit "
+            "activity TimePairs into visual-first estimate. Weaker locks still "
+            "drive surplus/missing detection but must not pollute piecewise "
+            "evidence (avoids offset≈0 false peaks → jumps / chipmunk speeds)."
+        ),
+    )
     alignment_unrelated_lag_jump_seconds: float = Field(
         default=2.0,
         description="Legacy setting; curve walk expands offsets itself.",
