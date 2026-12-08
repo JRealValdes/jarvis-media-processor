@@ -67,8 +67,33 @@ remain. If the source audio is not MP3, keep a faithful copy extension
   the user it is done.
 - Report the output path when finished.
 
+## Local donor-rebuild kit (audio-only redo)
+
+With **donor video deleted**, a full visual re-perception is impossible. A
+**local kit** (gitignored under `.jmp/`) keeps frozen perception so a future
+graft can use **base video + `.spa` donor audio** only:
+
+```text
+.jmp/donor-rebuild/<key>/
+  manifest.json
+  alignment.json
+  activity_sync.json
+  visual_match_report.json
+```
+
+Default `<key>`: short slug (`balto`, `tig`, `daredevil-s01e01`, …). Link it from
+`.jmp/regression-anchors.local.json` (`donor_rebuild_kit`, `donor_audio_backup`).
+
+When packing a listen-OK graft **and** a donor `.spa` backup exists (or was just
+made), also refresh this kit from the job’s `workspace/align` (JSON only — **no**
+frame JPGs, **no** WAVs).
+
+Limits: cannot refresh pHash/activity from donor video without that video; can
+re-analyze audio from `.spa`, reuse frozen visual+activity, then
+estimate → reconstruct → fine-warp → mux.
+
 ## Out of scope
 
 - Do not mux the unsynced donor into the graft MKV unless the user explicitly
   asks for that separate option.
-- Do not commit backup audio into the git repo.
+- Do not commit backup audio or `.jmp/donor-rebuild/` into the git repo.
