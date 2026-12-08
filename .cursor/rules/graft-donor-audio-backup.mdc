@@ -1,0 +1,74 @@
+---
+description: After grafts, ask about donor Spanish audio backup; default path and names
+alwaysApply: true
+---
+
+# Graft donor audio backup
+
+After a successful **graft** (movie or series episode), the user may keep a
+copy of the **original donor Spanish audio** (unsynced, pre-reconstruct) outside
+Jellyfin — a safety net if the graft track fails later.
+
+## Ask when unspecified
+
+Whenever you run or finish a graft and the user has **not** already said whether
+they want a donor audio backup (yes / no / skip / “como siempre”):
+
+1. **Ask** briefly: whether to export the original donor audio to the backup
+   library.
+2. Do **not** assume yes or no.
+3. If they already answered for this batch/title, honor that without re-asking
+   every episode unless they change preference.
+
+Applies to **films and series** alike (one file per movie, or per episode).
+
+## Default location
+
+```text
+%USERPROFILE%\Downloads\Audio Backup\Spanish Donor\
+```
+
+On this machine that is typically:
+
+```text
+C:\Users\jreal\Downloads\Audio Backup\Spanish Donor\
+```
+
+Create the folder if missing. Prefer this path unless the user names another
+(e.g. a NAS tree). Do not put these files inside Jellyfin library folders.
+
+## Default naming
+
+Extract the donor’s primary audio with stream copy when possible (e.g. MP3 from
+AVI → `.mp3`). Tag language `spa` / title along the lines of
+`Spanish (original donor)` when the container supports it.
+
+| Kind | Filename |
+|------|----------|
+| Movie | `{Title (Year)}.spa.mp3` |
+| Series episode | `{Series (Year)} - SXXEYY.spa.mp3` |
+
+Examples:
+
+- `The Iron Giant (1999).spa.mp3`
+- `Sky High (2005).spa.mp3`
+- `Daredevil (2015) - S01E04.spa.mp3`
+
+Optional episode title in the name is fine if already known, but **SXXEYY** must
+remain. If the source audio is not MP3, keep a faithful copy extension
+(`.m4a`, `.aac`, `.wav`, …) but still use the `.spa.` stem pattern
+(`….spa.m4a`).
+
+## How to extract
+
+- Source: the **donor** media used for the graft (not the reconstructed WAV).
+- Prefer `ffmpeg -map 0:a:0 -c:a copy` (or the selected donor audio stream).
+- Verify with a quick `ffprobe` (duration present, non-zero size) before telling
+  the user it is done.
+- Report the output path when finished.
+
+## Out of scope
+
+- Do not mux the unsynced donor into the graft MKV unless the user explicitly
+  asks for that separate option.
+- Do not commit backup audio into the git repo.
