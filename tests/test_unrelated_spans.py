@@ -722,3 +722,57 @@ def test_apply_unrelated_records_missing_base() -> None:
     assert len(doc.unrelated_donor_intervals) == 1
     assert len(doc.missing_base_intervals) == 1
     assert len(doc.segments) == 2
+
+
+def test_apply_unrelated_does_not_carve_piecewise_diagnostic_gaps() -> None:
+    """Missing-base alone must not carve using piecewise-inferred unrelated.
+
+    Iron Giant-class failure: visual-first piecewise stamps many diagnostic
+    ``unrelated_donor_intervals``, then detect calls ``apply_unrelated`` because
+    curve-walk ``missing_base`` is non-empty. Merging those diagnostics into the
+    carve set destroyed ~90% coverage. Only trusted surplus (explicit intervals)
+    may carve.
+    """
+    doc = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[
+            AlignmentSegment(
+                base_start=0.0,
+                base_end=100.0,
+                donor_start=0.0,
+                donor_end=100.0,
+                speed=1.0,
+                offset_seconds=0.0,
+                confidence=0.8,
+            )
+        ],
+        # Piecewise diagnostic "gaps" that are NOT curve-walk ads.
+        unrelated_donor_intervals=[
+            TimelineInterval(
+                start=5.0,
+                end=95.0,
+                timeline="donor",
+                reason="offset_discontinuity_diagnostic",
+            )
+        ],
+    )
+    apply_unrelated_to_document(
+        doc,
+        [],  # no trusted curve-walk surplus
+        missing_base=[
+            TimelineInterval(
+                start=200.0,
+                end=210.0,
+                timeline="base",
+                reason="curve_break_missing_base",
+            )
+        ],
+    )
+    covered = sum(s.base_end - s.base_start for s in doc.segments)
+    assert covered == pytest.approx(100.0)
+    assert len(doc.segments) == 1
+    assert len(doc.missing_base_intervals) == 1
+    # Trusted carve list stays empty; diagnostics are not promoted to exclusions.
+    assert doc.unrelated_donor_intervals == []
+    assert any("diagnostic" in n.lower() or "not carved" in n.lower() for n in doc.notes)
