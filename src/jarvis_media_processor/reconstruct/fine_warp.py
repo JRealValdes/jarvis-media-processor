@@ -105,6 +105,10 @@ class FineWarpPlan:
     knots: list[LagKnot] = field(default_factory=list)
     global_lag_seconds: float = 0.0
     skipped_notes: list[str] = field(default_factory=list)
+    # Coarse escalate diagnostics (additive; older plan JSON ignores these).
+    coarse_lag_seconds: float = 0.0
+    escalated: bool = False
+    edge_saturation_fraction: float = 0.0
 
 
 def _to_mono(samples: NDArray[np.floating]) -> NDArray[np.floating]:
@@ -707,6 +711,110 @@ def apply_lag_knots(
     return out
 
 
+def probe_coarse_constant_lag(
+    base_env: NDArray[np.floating],
+    recon_env: NDArray[np.floating],
+    *,
+    hop: float,
+    duration_seconds: float,
+    dense_max_lag_seconds: float,
+    coarse_max_lag_seconds: float,
+    step_seconds: float = 30.0,
+    window_seconds: float = 8.0,
+    context_window_seconds: float = 20.0,
+    min_score: float = 0.35,
+) -> tuple[float, float, int, list[str]]:
+    """Sparse wide-lag probe for a near-constant residual outside the dense window.
+
+    Returns ``(robust_lag, outside_fraction, n_trusted, notes)``.
+    ``outside_fraction`` is the share of trusted probes with
+    ``|lag| >= 0.9 * dense_max_lag`` (would saturate or miss under dense search).
+    """
+    notes: list[str] = []
+    if (
+        hop <= 0
+        or duration_seconds <= 0
+        or coarse_max_lag_seconds <= dense_max_lag_seconds + 1e-6
+        or step_seconds <= 0
+    ):
+        return 0.0, 0.0, 0, notes
+
+    pad = 0.5 * max(window_seconds, context_window_seconds) + coarse_max_lag_seconds
+    t0 = pad
+    t1 = duration_seconds - pad
+    if t1 <= t0:
+        return 0.0, 0.0, 0, ["Timeline too short for coarse lag probe."]
+
+    centers = np.arange(t0, t1 + 0.5 * step_seconds, step_seconds, dtype=np.float64)
+    trusted_lags: list[float] = []
+    outside = 0
+    for center in centers:
+        lag, score, zero = estimate_local_lag(
+            base_env,
+            recon_env,
+            hop=hop,
+            center_seconds=float(center),
+            window_seconds=window_seconds,
+            max_lag_seconds=coarse_max_lag_seconds,
+        )
+        if score < float(min_score) or score <= zero + 1e-4:
+            continue
+        ctx = context_improvement(
+            base_env,
+            recon_env,
+            hop=hop,
+            center_seconds=float(center),
+            proposed_lag=lag,
+            context_window_seconds=context_window_seconds,
+        )
+        if ctx <= 0.0:
+            continue
+        trusted_lags.append(float(lag))
+        if abs(lag) >= 0.9 * float(dense_max_lag_seconds):
+            outside += 1
+
+    n_trusted = len(trusted_lags)
+    if n_trusted == 0:
+        notes.append(
+            f"Coarse probe: no trusted windows "
+            f"(checked {centers.size} centers ±{coarse_max_lag_seconds:.1f}s)."
+        )
+        return 0.0, 0.0, 0, notes
+
+    robust = float(np.median(np.asarray(trusted_lags, dtype=np.float64)))
+    outside_frac = float(outside) / float(n_trusted)
+    notes.append(
+        f"Coarse probe: trusted={n_trusted}/{centers.size}; "
+        f"median={robust:+.3f}s; outside_dense_frac={outside_frac:.2f}."
+    )
+    return robust, outside_frac, n_trusted, notes
+
+
+def should_escalate_coarse_bias(
+    *,
+    coarse_lag_seconds: float,
+    outside_fraction: float,
+    n_trusted: int,
+    dense_max_lag_seconds: float,
+    edge_saturation_trigger: float = 0.35,
+    min_trusted: int = 3,
+) -> bool:
+    """Gate coarse bias so small-residual titles keep dense-only behavior.
+
+    Escalate only when a trusted sparse probe shows a robust lag that the
+    dense ±max_lag search cannot represent, with agreement across probes.
+    """
+    if n_trusted < int(min_trusted):
+        return False
+    dense = float(dense_max_lag_seconds)
+    if dense <= 0:
+        return False
+    outside_dense = abs(float(coarse_lag_seconds)) >= 0.85 * dense
+    saturated = float(outside_fraction) >= float(edge_saturation_trigger)
+    # Require both: large robust lag *and* enough probes outside the dense band.
+    return bool(outside_dense and saturated)
+
+
 def plan_lag_field(
     base_samples: NDArray[np.floating],
     recon_samples: NDArray[np.floating],
@@ -739,29 +847,16 @@ def plan_lag_field(
     recon_mono = recon_mono[:n]
     duration = float(n / sample_rate) if sample_rate else 0.0
 
-    # Decimate for filtfilt/onset only; lag knots stay on the full timeline.
-    base_an, an_sr = _decimate_mono_for_analysis(base_mono, sample_rate)
-    recon_an, _ = _decimate_mono_for_analysis(recon_mono, sample_rate)
+    base_env, recon_env, hop = _onset_envs_for_lag(
+        base_mono,
+        recon_mono,
+        sample_rate,
+        hop_seconds=hop_seconds,
+        frame_seconds=frame_seconds,
+        band_low_hz=band_low_hz,
+        band_high_hz=band_high_hz,
+    )
     del recon_mono
-
-    base_env, hop = comparable_onset_envelope(
-        base_an,
-        an_sr,
-        hop_seconds=hop_seconds,
-        frame_seconds=frame_seconds,
-        low_hz=band_low_hz,
-        high_hz=band_high_hz,
-    )
-    recon_env, _ = comparable_onset_envelope(
-        recon_an,
-        an_sr,
-        hop_seconds=hop_seconds,
-        frame_seconds=frame_seconds,
-        low_hz=band_low_hz,
-        high_hz=band_high_hz,
-    )
-    del base_an, recon_an
-    hop = float(hop) if hop > 0 else hop_seconds
 
     times, lags, knots, global_lag, notes = estimate_dense_lag_field(
         base_env,
@@ -789,6 +884,39 @@ def plan_lag_field(
     )
 
 
+def _onset_envs_for_lag(
+    base_mono: NDArray[np.floating],
+    recon_mono: NDArray[np.floating],
+    sample_rate: int,
+    *,
+    hop_seconds: float = 0.01,
+    frame_seconds: float = 0.04,
+    band_low_hz: float = 300.0,
+    band_high_hz: float = 6000.0,
+) -> tuple[NDArray[np.floating], NDArray[np.floating], float]:
+    """Decimate + comparable onset envelopes for lag estimation."""
+    base_an, an_sr = _decimate_mono_for_analysis(base_mono, sample_rate)
+    recon_an, _ = _decimate_mono_for_analysis(recon_mono, sample_rate)
+    base_env, hop = comparable_onset_envelope(
+        base_an,
+        an_sr,
+        hop_seconds=hop_seconds,
+        frame_seconds=frame_seconds,
+        low_hz=band_low_hz,
+        high_hz=band_high_hz,
+    )
+    recon_env, _ = comparable_onset_envelope(
+        recon_an,
+        an_sr,
+        hop_seconds=hop_seconds,
+        frame_seconds=frame_seconds,
+        low_hz=band_low_hz,
+        high_hz=band_high_hz,
+    )
+    hop_f = float(hop) if hop > 0 else hop_seconds
+    return base_env, recon_env, hop_f
+
+
 def plan_and_apply_fine_warp(
     base_samples: NDArray[np.floating],
     recon_samples: NDArray[np.floating],
@@ -805,13 +933,22 @@ def plan_and_apply_fine_warp(
     band_low_hz: float = 300.0,
     band_high_hz: float = 6000.0,
     polish_max_lag_seconds: float = 0.25,
+    coarse_max_lag_seconds: float = 3.0,
+    coarse_step_seconds: float = 30.0,
+    edge_saturation_trigger: float = 0.35,
 ) -> tuple[NDArray[np.floating], FineWarpPlan]:
     """Build a dense onset-based lag field and apply it to reconstructed audio.
 
+    Optional **coarse constant bias** (``coarse_max_lag_seconds`` > dense max)
+    probes a wider sparse search and, when gated, applies one film-wide lag
+    before the dense ±``max_lag_seconds`` residual field. This recovers ~1–3 s
+    constant residuals without widening every dense window (which invites
+    cross-language false peaks). Set ``coarse_max_lag_seconds`` ≤ dense max
+    (or 0) to disable.
+
     Optional second **polish** pass (``polish_max_lag_seconds`` > 0) re-estimates
     a narrow residual field on the warped audio. This trims tenths-of-a-second
-    leftovers after the coarse ±``max_lag_seconds`` pass without reopening a
-    wide search (generic coarse→fine; not title-specific).
+    leftovers after the dense pass without reopening a wide search.
     """
     dtype = _working_dtype()
     recon_arr = np.asarray(recon_samples, dtype=dtype)
@@ -824,9 +961,50 @@ def plan_and_apply_fine_warp(
         recon_work = recon_arr[:, :n]
     else:
         recon_work = recon_arr[:n]
+    duration = float(n / sample_rate) if sample_rate else 0.0
+    base_slice = base_mono[:n]
+
+    coarse_cap = float(coarse_max_lag_seconds)
+    dense_cap = float(max_lag_seconds)
+    coarse_lag = 0.0
+    escalated = False
+    outside_frac = 0.0
+    coarse_notes: list[str] = []
+
+    if coarse_cap > dense_cap + 1e-6 and duration > 0:
+        base_env, recon_env, hop = _onset_envs_for_lag(
+            base_slice,
+            _to_mono(recon_work),
+            sample_rate,
+            band_low_hz=band_low_hz,
+            band_high_hz=band_high_hz,
+        )
+        coarse_lag, outside_frac, n_trusted, coarse_notes = probe_coarse_constant_lag(
+            base_env,
+            recon_env,
+            hop=hop,
+            duration_seconds=duration,
+            dense_max_lag_seconds=dense_cap,
+            coarse_max_lag_seconds=coarse_cap,
+            step_seconds=float(coarse_step_seconds),
+        )
+        escalated = should_escalate_coarse_bias(
+            coarse_lag_seconds=coarse_lag,
+            outside_fraction=outside_frac,
+            n_trusted=n_trusted,
+            dense_max_lag_seconds=dense_cap,
+            edge_saturation_trigger=float(edge_saturation_trigger),
+        )
+        del base_env, recon_env
+
+    if escalated and abs(coarse_lag) > 1e-4:
+        # Constant bias first: bring residual into the dense ±max_lag band.
+        bias_times = np.asarray([0.0, duration], dtype=dtype)
+        bias_lags = np.asarray([coarse_lag, coarse_lag], dtype=dtype)
+        recon_work = apply_lag_knots(recon_work, sample_rate, bias_times, bias_lags)
 
     times, lags, plan = plan_lag_field(
-        base_mono[:n],
+        base_slice,
         recon_work,
         sample_rate,
         max_lag_seconds=max_lag_seconds,
@@ -840,6 +1018,21 @@ def plan_and_apply_fine_warp(
         band_low_hz=band_low_hz,
         band_high_hz=band_high_hz,
     )
+    plan.coarse_lag_seconds = float(coarse_lag)
+    plan.escalated = bool(escalated)
+    plan.edge_saturation_fraction = float(outside_frac)
+    plan.skipped_notes = list(coarse_notes) + list(plan.skipped_notes)
+    if escalated:
+        plan.skipped_notes.insert(
+            len(coarse_notes),
+            f"Coarse bias escalated: applied constant L0={coarse_lag:+.3f}s "
+            f"before dense ±{dense_cap:.2f}s residual.",
+        )
+        # Report total effective lag ≈ coarse + dense residual median.
+        plan.global_lag_seconds = float(coarse_lag + plan.global_lag_seconds)
+    elif coarse_notes:
+        plan.skipped_notes.append("Coarse bias not escalated (gate not met).")
+
     warped = apply_lag_knots(recon_work, sample_rate, times, lags)
     del times, lags, recon_work, recon_arr
 
@@ -847,7 +1040,7 @@ def plan_and_apply_fine_warp(
     if polish > 1e-6:
         # Narrow residual polish: denser steps, shorter windows, same envelopes.
         polish_times, polish_lags, polish_plan = plan_lag_field(
-            base_mono[:n],
+            base_slice,
             warped,
             sample_rate,
             max_lag_seconds=polish,
