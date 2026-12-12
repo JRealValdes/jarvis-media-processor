@@ -488,6 +488,11 @@ _MAX_DRIFT_SPLIT_DEPTH = 2
 # Bridge a surplus-donor gap when neighbor affines agree on the mapped base hole.
 _BRIDGE_EDGE_MATCH_SECONDS = 2.0
 _BRIDGE_MAX_MODEL_DISAGREE_SECONDS = 2.0
+# Drift-split neighbors can miss the strict 2s endpoint vote by a little while
+# still mapping the surplus into the same base hole (false ad). Allow a modest
+# extra disagree proportional to surplus length when duration stays compatible.
+_BRIDGE_RELAXED_DISAGREE_FRAC = 0.10
+_BRIDGE_RELAXED_DISAGREE_CAP_SECONDS = 5.0
 _BRIDGE_MIN_DONOR_SECONDS = 1.0
 _BRIDGE_CONF_SCALE = 0.75
 _BRIDGE_OFFSET_JUMP_NOTE_SECONDS = 2.0
@@ -603,6 +608,63 @@ def _nearest_sibling_segment(
     )
 
 
+# Sibling fallback may copy a neighbor's speed but should not blindly copy its
+# offset across a long failed keep — that leaves multi-second lip-sync bias.
+_SIBLING_LOCAL_OFFSET_MIN_PAIRS = 8
+_SIBLING_LOCAL_OFFSET_INLIER_SECONDS = 2.0
+_SIBLING_LOCAL_OFFSET_MIN_INLIER_RATIO = 0.40
+# Ignore tiny local/sibling disagreements (noise); multi-second bias is real drift.
+_SIBLING_LOCAL_OFFSET_MIN_DELTA_SECONDS = 1.0
+
+
+def _median_offset_for_donor_span(
+    pairs: list[TimePair],
+    *,
+    speed: float,
+    d0: float,
+    d1: float,
+    inlier_seconds: float = _SIBLING_LOCAL_OFFSET_INLIER_SECONDS,
+    min_pairs: int = _SIBLING_LOCAL_OFFSET_MIN_PAIRS,
+    min_inlier_ratio: float = _SIBLING_LOCAL_OFFSET_MIN_INLIER_RATIO,
+) -> tuple[float | None, int, int]:
+    """Median ``offset`` from pairs in a donor keep, if enough inliers agree.
+
+    Returns ``(offset_or_None, inlier_count, pair_count)``. Prefers non-activity
+    (pHash) pairs when they meet ``min_pairs``.
+    """
+    model_speed = speed if speed > 0 else 1.0
+    in_span = [
+        p
+        for p in pairs
+        if d0 - 1e-6 <= float(p.donor_time) <= d1 + 1e-6
+    ]
+    phash = [
+        p
+        for p in in_span
+        if not str(p.source).startswith("video_activity")
+    ]
+    use = phash if len(phash) >= min_pairs else in_span
+    if len(use) < min_pairs:
+        return None, 0, len(use)
+    offsets = [
+        float(p.donor_time) - model_speed * float(p.base_time) for p in use
+    ]
+    med = float(np.median(np.asarray(offsets, dtype=np.float64)))
+    inliers = sum(
+        1
+        for p in use
+        if abs(
+            float(p.donor_time) - (model_speed * float(p.base_time) + med)
+        )
+        <= inlier_seconds + 1e-9
+    )
+    if inliers < min_pairs:
+        return None, inliers, len(use)
+    if inliers / max(len(use), 1) < min_inlier_ratio - 1e-12:
+        return None, inliers, len(use)
+    return med, inliers, len(use)
+
+
 def _base_of_donor(donor_t: float, *, speed: float, offset: float) -> float:
     model_speed = speed if speed > 0 else 1.0
     return (donor_t - offset) / max(model_speed, 1e-6)
@@ -677,9 +739,26 @@ def bridge_surplus_donor_gaps(
         left_b1 = _base_of_donor(d1, speed=left.speed, offset=left.offset_seconds)
         right_b0 = _base_of_donor(d0, speed=right.speed, offset=right.offset_seconds)
         right_b1 = _base_of_donor(d1, speed=right.speed, offset=right.offset_seconds)
-        if abs(left_b0 - right_b0) > max_model_disagree_seconds:
-            continue
-        if abs(left_b1 - right_b1) > max_model_disagree_seconds:
+        disagree_b0 = abs(left_b0 - right_b0)
+        disagree_b1 = abs(left_b1 - right_b1)
+        donor_span = float(d1 - d0)
+        relaxed_disagree = max(
+            max_model_disagree_seconds,
+            min(
+                _BRIDGE_RELAXED_DISAGREE_CAP_SECONDS,
+                _BRIDGE_RELAXED_DISAGREE_FRAC * donor_span,
+            ),
+        )
+        strict_agree = (
+            disagree_b0 <= max_model_disagree_seconds + 1e-9
+            and disagree_b1 <= max_model_disagree_seconds + 1e-9
+        )
+        relaxed_agree = (
+            not strict_agree
+            and disagree_b0 <= relaxed_disagree + 1e-9
+            and disagree_b1 <= relaxed_disagree + 1e-9
+        )
+        if not strict_agree and not relaxed_agree:
             continue
 
         # Neighbors agree on the hole → stitch with averaged endpoints / model.
@@ -704,6 +783,17 @@ def bridge_surplus_donor_gaps(
             continue
 
         speed = 0.5 * (left.speed + right.speed)
+        # Duration gate: false surplus ≈ speed·mapped_base; true ads usually
+        # fail this even if endpoints wander into the hole. Required for the
+        # relaxed-disagree path; also rejects odd strict-agree mismatches.
+        if not _duration_compatible(b1 - b0, donor_span, speed=speed):
+            notes.append(
+                f"Skipped surplus bridge {d0:.1f}-{d1:.1f}s: donor span "
+                f"{donor_span:.2f}s incompatible with mapped base "
+                f"{(b1 - b0):.2f}s at speed={speed:.4f}."
+            )
+            continue
+
         offset = 0.5 * (left.offset_seconds + right.offset_seconds)
         # Mean (not min) so a slightly weaker neighbor does not push a solid
         # bridge under the reliable threshold after conf_scale.
@@ -721,10 +811,17 @@ def bridge_surplus_donor_gaps(
         bridges.append(segment)
         recovered.append((float(d0), float(d1)))
         offset_jump = abs(left.offset_seconds - right.offset_seconds)
+        agree_note = (
+            f"neighbors agree within {max_model_disagree_seconds:.1f}s"
+            if strict_agree
+            else (
+                f"neighbors near-agree within {relaxed_disagree:.1f}s "
+                f"(relaxed; duration ok; maxΔ={max(disagree_b0, disagree_b1):.2f}s)"
+            )
+        )
         note = (
             f"Bridged surplus donor {d0:.1f}-{d1:.1f}s → base {b0:.1f}-{b1:.1f}s "
-            f"(neighbors agree within {max_model_disagree_seconds:.1f}s; "
-            f"conf={conf:.2f})."
+            f"({agree_note}; conf={conf:.2f})."
         )
         if offset_jump >= _BRIDGE_OFFSET_JUMP_NOTE_SECONDS:
             note += (
@@ -1479,6 +1576,109 @@ def _fit_keep_ranges_with_drift_split(
     return fitted, failed, notes
 
 
+# Nudge a keep's offset when visual matches show a stable median residual.
+_VISUAL_OFFSET_REFINE_MIN_PAIRS = 12
+_VISUAL_OFFSET_REFINE_MIN_SECONDS = 0.40
+_VISUAL_OFFSET_REFINE_MAX_SECONDS = 4.0
+_VISUAL_OFFSET_REFINE_INLIER_SECONDS = 2.5
+
+
+def refine_segment_offsets_from_pairs(
+    segments: list[AlignmentSegment],
+    pairs: list[TimePair],
+    *,
+    base_duration: float | None = None,
+    donor_duration: float | None = None,
+    min_pairs: int = _VISUAL_OFFSET_REFINE_MIN_PAIRS,
+    min_delta_seconds: float = _VISUAL_OFFSET_REFINE_MIN_SECONDS,
+    max_delta_seconds: float = _VISUAL_OFFSET_REFINE_MAX_SECONDS,
+    inlier_seconds: float = _VISUAL_OFFSET_REFINE_INLIER_SECONDS,
+    only_unreliable: bool = False,
+) -> tuple[list[AlignmentSegment], list[str]]:
+    """Subtract median visual residual from each segment offset when stable.
+
+    Residual is ``(speed·base + offset) − donor`` (positive ⇒ model plays donor
+    too late ⇒ Spanish audio early vs picture). Keeps the base window and
+    re-derives donor endpoints so ``donor ≈ speed·base + offset`` holds.
+
+    When ``only_unreliable`` is set, skip keeps that already fitted cleanly —
+    protects listen-OK goldens while still correcting sibling-fallback bias.
+    """
+    if not segments or not pairs:
+        return list(segments), []
+
+    notes: list[str] = []
+    out: list[AlignmentSegment] = []
+    for seg in segments:
+        if only_unreliable and bool(seg.reliable):
+            out.append(seg)
+            continue
+        speed = float(seg.speed) if seg.speed > 0 else 1.0
+        in_seg = [
+            p
+            for p in pairs
+            if seg.base_start - 1e-6 <= float(p.base_time) <= seg.base_end + 1e-6
+        ]
+        phash = [
+            p
+            for p in in_seg
+            if not str(p.source).startswith("video_activity")
+        ]
+        use = phash if len(phash) >= min_pairs else in_seg
+        if len(use) < min_pairs:
+            out.append(seg)
+            continue
+        resid = [
+            (speed * float(p.base_time) + float(seg.offset_seconds))
+            - float(p.donor_time)
+            for p in use
+        ]
+        med = float(np.median(np.asarray(resid, dtype=np.float64)))
+        inliers = sum(1 for r in resid if abs(r - med) <= inlier_seconds + 1e-9)
+        if inliers < min_pairs:
+            out.append(seg)
+            continue
+        if abs(med) < min_delta_seconds - 1e-12:
+            out.append(seg)
+            continue
+        if abs(med) > max_delta_seconds + 1e-12:
+            notes.append(
+                f"Skipped visual offset refine base {seg.base_start:.1f}-"
+                f"{seg.base_end:.1f}s: median residual {med:+.2f}s exceeds "
+                f"±{max_delta_seconds:.1f}s."
+            )
+            out.append(seg)
+            continue
+        new_offset = float(seg.offset_seconds) - med
+        # Keep the base window; re-derive donor so donor ≈ speed·base + offset.
+        d0 = float(speed * seg.base_start + new_offset)
+        d1 = float(speed * seg.base_end + new_offset)
+        if donor_duration is not None:
+            d0 = max(0.0, min(d0, float(donor_duration)))
+            d1 = max(0.0, min(d1, float(donor_duration)))
+        if d1 <= d0 + 1e-3:
+            out.append(seg)
+            continue
+        out.append(
+            AlignmentSegment(
+                base_start=float(seg.base_start),
+                base_end=float(seg.base_end),
+                donor_start=d0,
+                donor_end=d1,
+                speed=speed,
+                offset_seconds=new_offset,
+                confidence=float(seg.confidence),
+                reliable=bool(seg.reliable),
+            )
+        )
+        notes.append(
+            f"Visual offset refine base {seg.base_start:.1f}-{seg.base_end:.1f}s: "
+            f"Δoffset={-med:+.2f}s (median residual {med:+.2f}s from {inliers}/"
+            f"{len(use)} matches)."
+        )
+    return out, notes
+
+
 def estimate_alignment_per_donor_chunk(
     pairs: list[TimePair],
     donor_keep: list[tuple[float, float]],
@@ -1532,11 +1732,33 @@ def estimate_alignment_per_donor_chunk(
         sibling = _nearest_sibling_segment(d0, d1, fitted_segments)
         if sibling is not None:
             conf = float(sibling.confidence) * _SIBLING_FALLBACK_CONF_SCALE
+            speed = float(sibling.speed)
+            offset = float(sibling.offset_seconds)
+            local_offset, local_inliers, local_n = _median_offset_for_donor_span(
+                pairs,
+                speed=speed,
+                d0=d0,
+                d1=d1,
+            )
+            offset_note = (
+                f"offset={offset:.3f}s (sibling)"
+            )
+            if (
+                local_offset is not None
+                and abs(float(local_offset) - offset)
+                >= _SIBLING_LOCAL_OFFSET_MIN_DELTA_SECONDS - 1e-12
+            ):
+                offset = float(local_offset)
+                offset_note = (
+                    f"offset={offset:.3f}s (local median from {local_inliers}/"
+                    f"{local_n} in-chunk pairs; sibling was "
+                    f"{sibling.offset_seconds:.3f}s)"
+                )
             segment = _map_keep_to_segment(
                 d0,
                 d1,
-                speed=sibling.speed,
-                offset=sibling.offset_seconds,
+                speed=speed,
+                offset=offset,
                 confidence=conf,
                 base_duration=base_duration,
                 donor_duration=donor_duration,
@@ -1547,8 +1769,7 @@ def estimate_alignment_per_donor_chunk(
                 recovered_count += 1
                 notes.append(
                     f"Chunk {d0:.1f}-{d1:.1f}s: fallback to sibling chunk model "
-                    f"(speed={sibling.speed:.4f} offset={sibling.offset_seconds:.3f}s, "
-                    f"conf={conf:.2f})."
+                    f"(speed={speed:.4f} {offset_note}, conf={conf:.2f})."
                 )
                 continue
         hint = _best_hint_in_chunk(hints, d0, d1)
@@ -1581,6 +1802,16 @@ def estimate_alignment_per_donor_chunk(
         return None
 
     segments = sorted(fitted_segments, key=lambda s: (s.base_start, s.donor_start))
+    # Only nudge unreliable keeps (typical sibling-fallback). Clean fits are
+    # left alone so packed regression goldens stay stable.
+    segments, refine_notes = refine_segment_offsets_from_pairs(
+        segments,
+        pairs,
+        base_duration=base_duration,
+        donor_duration=donor_duration,
+        only_unreliable=True,
+    )
+    notes.extend(refine_notes)
     confidences = [float(s.confidence) for s in segments]
     speeds = [float(s.speed) for s in segments]
     mean_conf = float(sum(confidences) / len(confidences))
@@ -1613,6 +1844,7 @@ def estimate_alignment_per_donor_chunk(
                 "donor_chunks": len(donor_keep),
                 "fitted_chunks": 1,
                 "recovered_chunks": 0,
+                "visual_offset_refines": len(refine_notes),
             },
         )
 
@@ -1629,6 +1861,7 @@ def estimate_alignment_per_donor_chunk(
             "fitted_chunks": len(segments),
             "recovered_chunks": recovered_count,
             "speed_span": round(speed_span, 4),
+            "visual_offset_refines": len(refine_notes),
         },
     )
 

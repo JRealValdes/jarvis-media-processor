@@ -82,6 +82,41 @@ def _donor_with_mid_speed_change() -> tuple[ActivityEnvelope, ActivityEnvelope, 
     return base, donor, true_speed
 
 
+def test_curve_walk_rejects_weak_surplus_resume() -> None:
+    """A lone low-score surplus_fwd must not carve continuing dialogue.
+
+    Continuous content with mild retime must not grow multi-second 'ads' from
+    a weak surplus_fwd when no speed refine competes.
+    """
+    # Slightly drifted donor scale so locks wobble without a true ad insert.
+    base = _pulse_envelope(200, list(range(2, 200, 4)))
+    # Continuous content with mild stretch — no flat insert.
+    donor_times = []
+    for i in range(2, 200, 4):
+        donor_times.append(int(round(i * 0.96)))
+    donor = _pulse_envelope(200, donor_times)
+    result = walk_activity_curves(
+        base,
+        donor,
+        half_window=6.0,
+        hop_seconds=2.0,
+        min_score=0.25,
+        break_score=0.18,
+        confirm_seconds=4.0,
+        min_surplus_seconds=6.0,
+        max_surplus_seconds=80.0,
+        missing_base_fill_seconds=3.0,
+    )
+    # Continuous film must not grow multi-second "ads".
+    assert not any(
+        (s.end - s.start) >= 8.0 for s in result.unrelated_donor_intervals
+    ), (
+        f"unexpected surplus spans="
+        f"{[(s.start, s.end) for s in result.unrelated_donor_intervals]}; "
+        f"notes={result.notes[-20:]}"
+    )
+
+
 def test_curve_walk_refines_speed_instead_of_inventing_ad() -> None:
     """A mild mid-timeline break from wrong speed must not become surplus."""
     base, donor, true_speed = _donor_with_mid_speed_change()

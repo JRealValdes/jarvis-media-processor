@@ -824,6 +824,10 @@ def walk_activity_curves(
             surplus_hit_anchor = float(_anchor)
             break
         # Long weak resumes invent false ads; multi-minute jumps need frames.
+        # Short weak resumes are just as bad: a lone surplus_fwd at ~0.33 with
+        # no speed candidate carves real dialogue out of the keep (silence +
+        # late restart). Match the activity-pair trust floor (0.50).
+        surplus_min_resume = 0.50
         if surplus_hit is not None:
             _gs, _ge, _no, _rs = surplus_hit
             # If resume was found on a later base anchor, keep the gap start at
@@ -832,7 +836,14 @@ def walk_activity_curves(
                 surplus_hit = (float(break_donor), _ge, _no, _rs)
                 _gs = float(break_donor)
             _slip = _ge - _gs
-            if _slip > 45.0 and _rs < 0.55:
+            if _rs < surplus_min_resume:
+                notes.append(
+                    f"Rejected weak surplus {_gs:.1f}-{_ge:.1f}s at "
+                    f"base={break_base:.1f}s: resume {_rs:.3f} < "
+                    f"{surplus_min_resume:.2f}."
+                )
+                surplus_hit = None
+            elif _slip > 45.0 and _rs < 0.55:
                 surplus_hit = None
             elif _slip > 90.0 and frame_confirm is not None:
                 if not frame_confirm(
@@ -889,7 +900,15 @@ def walk_activity_curves(
             if surplus is not None:
                 surplus_end, resume_score = surplus
                 _slip2 = surplus_end - break_donor
-                if _slip2 > 45.0 and resume_score < 0.55:
+                if resume_score < surplus_min_resume:
+                    notes.append(
+                        f"Rejected weak surplus search {break_donor:.1f}-"
+                        f"{surplus_end:.1f}s at base={break_base:.1f}s: "
+                        f"resume {resume_score:.3f} < "
+                        f"{surplus_min_resume:.2f}."
+                    )
+                    surplus = None
+                elif _slip2 > 45.0 and resume_score < 0.55:
                     surplus = None
 
         min_missing = max(missing_base_fill_seconds, confirm_seconds)
@@ -909,27 +928,34 @@ def walk_activity_curves(
             hop_seconds=hop,
             frame_confirm=frame_confirm,
         )
-        # Continuity veto: a mild speed refine that still tracks through the
-        # would-be surplus gap means lock-loss / retime, not a donor insert.
-        if surplus_hit is not None and speed_hit is not None:
+        # Continuity veto: if the gap still tracks under the current map (or a
+        # mild speed refine), it is lock-loss / retime — not a donor insert.
+        # Always check current speed; previously we only vetoed when speed_hit
+        # existed, so a lone weak surplus_fwd could carve continuing film.
+        if surplus_hit is not None:
             _gs, _ge, _no, _rs = surplus_hit
-            if not _donor_gap_is_unrelated(
-                base,
-                donor,
-                base_time=float(break_base),
-                donor_gap_start=float(_gs),
-                donor_gap_end=float(_ge),
-                speed=float(speed_hit.speed),
-                half_window=half_window,
-                period=period,
-                break_score=break_score,
-            ):
-                notes.append(
-                    f"Rejected surplus {_gs:.1f}-{_ge:.1f}s at base={break_base:.1f}s: "
-                    f"gap still tracks under speed refine {speed_hit.speed:.4f} "
-                    f"(resume was {_rs:.3f})."
-                )
-                surplus_hit = None
+            _veto_speeds: list[tuple[str, float]] = [("current", float(speed))]
+            if speed_hit is not None:
+                _veto_speeds.append(("speed refine", float(speed_hit.speed)))
+            for _label, _veto_speed in _veto_speeds:
+                if not _donor_gap_is_unrelated(
+                    base,
+                    donor,
+                    base_time=float(break_base),
+                    donor_gap_start=float(_gs),
+                    donor_gap_end=float(_ge),
+                    speed=float(_veto_speed),
+                    half_window=half_window,
+                    period=period,
+                    break_score=break_score,
+                ):
+                    notes.append(
+                        f"Rejected surplus {_gs:.1f}-{_ge:.1f}s at "
+                        f"base={break_base:.1f}s: gap still tracks under "
+                        f"{_label} {_veto_speed:.4f} (resume was {_rs:.3f})."
+                    )
+                    surplus_hit = None
+                    break
         # Do NOT drop competing missing when framed surplus fires — that bias
         # invented false ads on retimed film (surplus won; base hole went
         # unexplained). Keep both in ranking; surplus must win clearly.
