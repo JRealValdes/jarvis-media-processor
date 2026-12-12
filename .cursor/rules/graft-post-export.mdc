@@ -1,0 +1,48 @@
+---
+description: After every graft export, auto-audit; propose audio backup; after listen-OK, propose anchor if useful
+alwaysApply: true
+---
+
+# Graft post-export checklist
+
+After every successful **graft export** (movie or series episode / batch):
+
+## 1. Audit (automatic — do not ask)
+
+**Always run** the audit without asking the user:
+
+1. `ffprobe` / playable MKV checks on the deliverable
+2. `graft_qa` hard findings (nests, rewinds, placement overlaps)
+3. Report soft warnings (`low_confidence`, unexplained gaps, etc.)
+
+Prefer per-episode audit in series batches before moving on. If the audit
+fails hard: stop the batch, analyze, fix, and redo that title/episode.
+
+## 2. Donor audio backup (propose / ask if unspecified)
+
+Propose backup of original Spanish donor `.spa` + rebuild `kit/` under Audio
+Backup (see `graft-donor-audio-backup` rule/skill).
+
+If unspecified for the batch: ask once; honor the answer for the rest of the
+batch. Do not assume yes or no.
+
+## 2. Regression anchor (only after OK + useful)
+
+When the user listen-OKs / approves the cut **and** it is useful as a CI
+reference (new geometry, series season coverage, hard title, replacing a stale
+anchor):
+
+1. Briefly remind that OK can enroll an opaque `anchor-NN` (no media / no real
+   titles in git).
+2. Propose pack (`jmp regression pack` → `skeleton.json` + `walk.json`) — do
+   not pack until they agree on slug / replace-vs-new.
+3. Follow `graft-regression-catalog` + skill for the full flow.
+
+Skip proposing an anchor for trivial re-muxes, failed audits, or duplicates of
+an already-fresh anchor unless the user asks.
+
+## Order
+
+```text
+export → auto-audit → propose audio backup → (listen-OK + useful) → propose anchor
+```

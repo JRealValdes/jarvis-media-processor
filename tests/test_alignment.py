@@ -460,6 +460,91 @@ def test_failed_chunk_recovers_via_sibling_model() -> None:
     assert not any("curve_walk_lock" in n for n in doc.notes)
 
 
+def test_sibling_fallback_uses_local_offset_when_chunk_pairs_agree() -> None:
+    """Long failed keep: keep sibling speed but estimate offset from local matches.
+
+    Neighbor offset can be several seconds off for the failed keep; in-chunk
+    pHash pairs should vote a stable local offset under the sibling speed.
+    """
+    sibling_speed = 0.96
+    sibling_offset = -14.0
+    local_offset = -17.7
+    # Clean post-gap chunk (sibling).
+    clean = [
+        TimePair(
+            float(t),
+            sibling_speed * float(t) + sibling_offset,
+            0.95,
+            "video_match",
+        )
+        for t in range(100, 280, 5)
+    ]
+    # Failed keep: majority follows local_offset; enough poison to fail a strict
+    # inlier-ratio fit so sibling recovery runs.
+    failed_pairs = [
+        TimePair(
+            float(t),
+            sibling_speed * float(t) + local_offset,
+            0.95,
+            "video_match",
+        )
+        for t in range(320, 900, 5)
+    ]
+    poison = [
+        TimePair(float(t), float(t) * 0.5 + 200.0, 0.95, "video_match")
+        for t in range(325, 900, 15)
+    ]
+    doc = estimate_alignment_per_donor_chunk(
+        clean + failed_pairs + poison,
+        [(80.0, 300.0), (310.0, 920.0)],
+        base_duration=1000.0,
+        donor_duration=1000.0,
+        inlier_tolerance=1.5,
+        min_inlier_ratio=0.90,
+        min_chunk_pairs=6,
+    )
+    assert doc is not None
+    late = max(doc.segments, key=lambda s: s.donor_start)
+    assert late.speed == pytest.approx(sibling_speed, abs=0.05)
+    # Must land near the in-chunk offset, not the neighbor's -14s.
+    assert late.offset_seconds == pytest.approx(local_offset, abs=0.6)
+    assert abs(late.offset_seconds - sibling_offset) >= 1.0
+
+
+def test_refine_segment_offsets_from_pairs_corrects_early_bias() -> None:
+    """Stable positive residual (audio early) nudges offset down."""
+    from jarvis_media_processor.alignment.estimate import (
+        refine_segment_offsets_from_pairs,
+    )
+
+    speed = 0.96
+    true_offset = 16.0
+    biased_offset = 18.0  # +2s → model donor late → audio early
+    seg = AlignmentSegment(
+        base_start=100.0,
+        base_end=400.0,
+        donor_start=speed * 100.0 + biased_offset,
+        donor_end=speed * 400.0 + biased_offset,
+        speed=speed,
+        offset_seconds=biased_offset,
+        confidence=0.8,
+        reliable=True,
+    )
+    pairs = [
+        TimePair(float(t), speed * float(t) + true_offset, 0.95, "video_match")
+        for t in range(110, 390, 5)
+    ]
+    out, notes = refine_segment_offsets_from_pairs(
+        [seg],
+        pairs,
+        base_duration=500.0,
+        donor_duration=500.0,
+    )
+    assert len(out) == 1
+    assert out[0].offset_seconds == pytest.approx(true_offset, abs=0.15)
+    assert any("Visual offset refine" in n for n in notes)
+
+
 def test_failed_chunk_recovers_via_best_lock_hint() -> None:
     """Without a sibling fit, use the highest-score lock inside the keep."""
     # Only one keep-chunk, and its pairs are pure noise → no global fit.
@@ -1138,6 +1223,53 @@ def test_bridge_surplus_skipped_when_neighbor_affines_disagree() -> None:
     assert bridges == []
     assert recovered == []
     assert notes == []
+
+
+def test_bridge_surplus_relaxed_near_agree_with_duration_ok() -> None:
+    """Drift-split neighbors (~2.5s endpoint Δ) still bridge when duration fits.
+
+    ~30s excluded donor; neighbors agree on the hole except for a small
+    dual-offset drift past the strict 2s vote. True ads (large Δ) stay
+    excluded by the disagree test above.
+    """
+    d0, d1 = 1000.0, 1030.0
+    speed = 0.96
+    left = AlignmentSegment(
+        base_start=500.0,
+        base_end=1041.67,
+        donor_start=480.0,
+        donor_end=d0,
+        speed=speed,
+        offset_seconds=0.0,
+        confidence=0.755,
+        reliable=True,
+    )
+    # Same speed, offset shifted so mapped surplus endpoints disagree by ~2.5s.
+    right = AlignmentSegment(
+        base_start=1075.42,
+        base_end=1600.0,
+        donor_start=d1,
+        donor_end=1536.0,
+        speed=speed,
+        offset_seconds=-2.4,
+        confidence=0.576,
+        reliable=True,
+    )
+    bridges, recovered, notes = bridge_surplus_donor_gaps(
+        [left, right],
+        [(d0, d1)],
+        base_duration=2000.0,
+    )
+    assert len(bridges) == 1
+    assert recovered == [(d0, d1)]
+    bridge = bridges[0]
+    assert bridge.donor_start == pytest.approx(d0)
+    assert bridge.donor_end == pytest.approx(d1)
+    # Mapped hole sits inside the silent base gap between neighbors.
+    assert left.base_end - 1.0 <= bridge.base_start <= right.base_start + 1.0
+    assert left.base_end - 1.0 <= bridge.base_end <= right.base_start + 1.0
+    assert any("relaxed" in n for n in notes)
+    assert any("Bridged surplus donor" in n for n in notes)
 
 
 def test_detect_filters_bridged_surplus_from_unrelated() -> None:

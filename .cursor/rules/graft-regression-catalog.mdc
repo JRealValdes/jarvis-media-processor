@@ -5,8 +5,12 @@ alwaysApply: true
 
 # Graft regression catalog (listen-OK → fixtures)
 
+Umbrella order: `graft-post-export` (audit + audio backup first; anchor after
+listen-OK when useful).
+
 When a graft **export** is produced and might be the final good cut, or the user
-says the result is good / listen-OK / “vale” / approved:
+says the result is good / listen-OK / “vale” / approved **and** an anchor would
+add CI value:
 
 1. **Remind** them (briefly) that an explicit OK enrolls the title in the
    regression catalog (fast `skeleton.json` + slow `walk.json`), without

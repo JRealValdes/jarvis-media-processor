@@ -30,9 +30,10 @@ One folder per title (or episode). Audio and kit stay **together**:
       visual_match_report.json
   Daredevil (2015)/
     Season 01/
-      Daredevil (2015) - S01E01.spa.mp3
-      kit/
-        …
+      S01E01/
+        Daredevil (2015) - S01E01.spa.mp3
+        kit/
+          …
 ```
 
 ### Defaults for `<ROOT>`

@@ -53,7 +53,13 @@ def _probe_ok(path: Path) -> None:
 def _title_dir(root: Path, title: str, season: int | None, episode: int | None) -> Path:
     spanish = root / "Spanish Donor"
     if season is not None and episode is not None:
-        return spanish / title / f"Season {season:02d}"
+        # One folder per episode so kit/ does not overwrite siblings.
+        return (
+            spanish
+            / title
+            / f"Season {season:02d}"
+            / f"S{season:02d}E{episode:02d}"
+        )
     return spanish / title
 
 

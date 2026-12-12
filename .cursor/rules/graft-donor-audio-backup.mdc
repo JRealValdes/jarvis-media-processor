@@ -9,7 +9,9 @@ After a successful **graft** (movie or series episode), offer a backup of the
 **original donor Spanish audio** plus a **rebuild kit** (frozen visual/activity
 JSON) so the graft can be redone later without the donor video file.
 
-Full procedure: `.cursor/skills/graft-donor-audio-backup/SKILL.md`.
+Audit runs **automatically** after export (see `graft-post-export`); this rule
+only covers the backup offer. Full procedure:
+`.cursor/skills/graft-donor-audio-backup/SKILL.md`.
 
 ## Ask when unspecified
 
@@ -32,9 +34,10 @@ If the user has not already said yes/no/skip for this batch:
       visual_match_report.json
   {Series (Year)}/
     Season XX/
-      {Series (Year)} - SXXEYY.spa.mp3
-      kit/
-        …
+      SXXEYY/
+        {Series (Year)} - SXXEYY.spa.mp3
+        kit/
+          …
 ```
 
 Default `<ROOT>`: `%USERPROFILE%\Downloads\Audio Backup`  
