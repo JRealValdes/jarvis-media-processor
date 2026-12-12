@@ -8,9 +8,9 @@ Terminology (envelope, golden, recipe, stages): see
 
 | Slug | Files |
 |------|--------|
-| `anchor-01` | `skeleton.json`, `walk.json` |
-| `anchor-02` | `skeleton.json`, `walk.json` |
-| `anchor-03` | `skeleton.json`, `walk.json` |
+| `anchor-01` … `anchor-NN` | `skeleton.json`, `walk.json` each |
+
+CI discovers every `anchor-*/` folder under this directory.
 
 Private title ↔ slug map (local only): `.jmp/regression-anchors.local.json`.
 
