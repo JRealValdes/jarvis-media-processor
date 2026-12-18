@@ -39,6 +39,13 @@ from jarvis_media_processor.alignment.unrelated import (
     detect_curve_gaps,
     detect_unrelated_donor_spans,
 )
+from jarvis_media_processor.alignment.same_language_audio import (
+    build_same_language_audio_pairs,
+    constrained_landmark_time_pairs,
+    constrained_onset_residual_pairs,
+    estimate_speed_offset_prior,
+    onset_flux_from_energy_envelope,
+)
 
 __all__ = [
     "ActivitySyncResult",
@@ -51,6 +58,9 @@ __all__ = [
     "activity_time_pairs",
     "apply_offset_delta",
     "build_piecewise_alignment",
+    "build_same_language_audio_pairs",
+    "constrained_landmark_time_pairs",
+    "constrained_onset_residual_pairs",
     "detect_alignment",
     "detect_alignment_from_artifacts",
     "detect_alignment_from_landmarks",
@@ -64,6 +74,8 @@ __all__ = [
     "estimate_fine_audio_offset",
     "estimate_offset_crosscorr",
     "estimate_speed_offset_activity",
+    "estimate_speed_offset_prior",
+    "onset_flux_from_energy_envelope",
     "refine_alignment_audio_offset",
     "select_monotonic_correspondences",
 ]

@@ -33,6 +33,9 @@ from jarvis_media_processor.alignment.evidence import (
     merge_evidence,
     visual_time_pairs,
 )
+from jarvis_media_processor.alignment.same_language_audio import (
+    build_same_language_audio_pairs,
+)
 from jarvis_media_processor.alignment.models import AlignmentDocument, TimelineInterval
 from jarvis_media_processor.alignment.unrelated import (
     apply_unrelated_to_document,
@@ -153,10 +156,18 @@ def detect_alignment_from_artifacts(
         for item in (unrelated_donor_intervals or [])
         if item.timeline == "donor"
     ]
-    audio_pairs = filter_pairs_excluding_donor(
-        landmark_time_pairs(base_audio.landmarks, donor_audio.landmarks),
-        excluded,
-    )
+    same_language_notes: list[str] = []
+    if same_language_audio:
+        raw_audio_pairs, _prior, same_language_notes = build_same_language_audio_pairs(
+            base_audio,
+            donor_audio,
+        )
+        audio_pairs = filter_pairs_excluding_donor(raw_audio_pairs, excluded)
+    else:
+        audio_pairs = filter_pairs_excluding_donor(
+            landmark_time_pairs(base_audio.landmarks, donor_audio.landmarks),
+            excluded,
+        )
     phash_pairs = filter_pairs_excluding_donor(
         visual_time_pairs(visual_matches or []),
         excluded,
@@ -185,14 +196,29 @@ def detect_alignment_from_artifacts(
             ),
         )
     else:
+        # Same-language constrained landmarks are noisier than visual locks; a
+        # slightly wider inlier band + lower coverage gate lets the global
+        # prior (often PAL 0.96) win instead of a fragmented piecewise map.
+        audio_tol = float(inlier_tolerance)
+        audio_min_ratio = 0.85
+        if same_language_audio:
+            audio_tol = max(audio_tol, 3.0)
+            audio_min_ratio = 0.55
         doc = estimate_alignment(
             audio_pairs,
             base_duration=base_audio.duration_seconds,
             donor_duration=donor_audio.duration_seconds,
-            inlier_tolerance=inlier_tolerance,
+            inlier_tolerance=audio_tol,
+            min_inlier_ratio=audio_min_ratio,
             speed_min=speed_min,
             speed_max=speed_max,
         )
+    if same_language_notes:
+        doc.notes = list(same_language_notes) + list(doc.notes)
+        evidence = dict(doc.evidence)
+        evidence["same_language_audio"] = 1
+        evidence["same_language_audio_pairs"] = float(len(audio_pairs))
+        doc.evidence = evidence
     excluded_for_bridge = list(excluded)
     bridges, recovered_surplus, bridge_notes = bridge_surplus_donor_gaps(
         doc.segments,
@@ -604,6 +630,10 @@ def detect_alignment_from_landmarks(
     base_duration: float | None = None,
     donor_duration: float | None = None,
     inlier_tolerance: float = 0.12,
+    same_language_audio: bool = False,
+    base_energy_envelope: list[float] | None = None,
+    donor_energy_envelope: list[float] | None = None,
+    energy_hop_seconds: float = 0.01,
 ) -> AlignmentDocument:
     """Convenience for unit tests: estimate alignment from landmark lists only."""
     base_audio = AudioAnalysisArtifact(
@@ -612,7 +642,8 @@ def detect_alignment_from_landmarks(
         channels=1,
         duration_seconds=base_duration or 0.0,
         landmarks=base_landmarks,
-        energy_hop_seconds=0.01,
+        energy_hop_seconds=energy_hop_seconds,
+        energy_envelope=list(base_energy_envelope or []),
     )
     donor_audio = AudioAnalysisArtifact(
         source_path=Path("donor"),
@@ -620,12 +651,14 @@ def detect_alignment_from_landmarks(
         channels=1,
         duration_seconds=donor_duration or 0.0,
         landmarks=donor_landmarks,
-        energy_hop_seconds=0.01,
+        energy_hop_seconds=energy_hop_seconds,
+        energy_envelope=list(donor_energy_envelope or []),
     )
     return detect_alignment_from_artifacts(
         base_audio,
         donor_audio,
         inlier_tolerance=inlier_tolerance,
+        same_language_audio=same_language_audio,
     )
 
 

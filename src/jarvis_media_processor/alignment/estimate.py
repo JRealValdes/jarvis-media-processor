@@ -2036,6 +2036,6 @@ def estimate_alignment_visual_first(
         if same_language_audio
         else "fused_downweighted_audio"
     )
-    evidence["same_language_audio"] = same_language_audio
+    evidence["same_language_audio"] = 1 if same_language_audio else 0
     doc.evidence = evidence
     return doc

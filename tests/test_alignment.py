@@ -275,7 +275,7 @@ def test_same_language_audio_skips_downweight_on_fused_path() -> None:
     )
     assert downweighted.evidence.get("fusion") == "fused_downweighted_audio"
     assert same_lang.evidence.get("fusion") == "fused_same_language_audio"
-    assert same_lang.evidence.get("same_language_audio") is True
+    assert same_lang.evidence.get("same_language_audio") == 1
     assert any("Same-language match audio" in n for n in same_lang.notes)
     assert same_lang.global_offset_seconds is not None
     assert abs(same_lang.global_offset_seconds - (-5.0)) < 0.25
