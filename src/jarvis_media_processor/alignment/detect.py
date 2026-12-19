@@ -35,6 +35,7 @@ from jarvis_media_processor.alignment.evidence import (
 )
 from jarvis_media_processor.alignment.same_language_audio import (
     build_same_language_audio_pairs,
+    refine_same_language_constant_speed,
 )
 from jarvis_media_processor.alignment.models import AlignmentDocument, TimelineInterval
 from jarvis_media_processor.alignment.unrelated import (
@@ -219,6 +220,10 @@ def detect_alignment_from_artifacts(
         evidence["same_language_audio"] = 1
         evidence["same_language_audio_pairs"] = float(len(audio_pairs))
         doc.evidence = evidence
+    if same_language_audio:
+        # Bake a film-wide residual (often ~1–2 s on PAL eng↔eng) into the affine
+        # so reconstruct starts closer before fine-warp polish.
+        doc = refine_same_language_constant_speed(doc, base_audio, donor_audio)
     excluded_for_bridge = list(excluded)
     bridges, recovered_surplus, bridge_notes = bridge_surplus_donor_gaps(
         doc.segments,
@@ -292,19 +297,30 @@ def detect_alignment_from_artifacts(
                 logger.info("%s", note)
 
     # Donor-continuous base seams: slow both neighbors by one common factor.
-    closed_segments, seam_notes = close_donor_continuous_seams(doc.segments)
-    seam_closed = sum(1 for n in seam_notes if n.startswith("Closed donor-continuous seam"))
-    if seam_closed:
-        doc.segments = closed_segments
-        doc.notes = list(doc.notes) + seam_notes
-        evidence = dict(doc.evidence)
-        evidence["closed_donor_continuous_seams"] = seam_closed
-        doc.evidence = evidence
-        for note in seam_notes:
-            if note.startswith("Closed donor-continuous seam"):
-                logger.info("%s", note)
-    elif seam_notes:
-        doc.notes = list(doc.notes) + seam_notes
+    # Skip when same-language lag-step left an intentional base gap (silence /
+    # music with no donor advance) — closing would destroy the dual offset.
+    skip_seam_close = "same_language_lag_step_delta" in doc.evidence
+    if skip_seam_close:
+        doc.notes = list(doc.notes) + [
+            "Skipped donor-continuous seam close (same-language lag-step gap)."
+        ]
+        seam_closed = 0
+    else:
+        closed_segments, seam_notes = close_donor_continuous_seams(doc.segments)
+        seam_closed = sum(
+            1 for n in seam_notes if n.startswith("Closed donor-continuous seam")
+        )
+        if seam_closed:
+            doc.segments = closed_segments
+            doc.notes = list(doc.notes) + seam_notes
+            evidence = dict(doc.evidence)
+            evidence["closed_donor_continuous_seams"] = seam_closed
+            doc.evidence = evidence
+            for note in seam_notes:
+                if note.startswith("Closed donor-continuous seam"):
+                    logger.info("%s", note)
+        elif seam_notes:
+            doc.notes = list(doc.notes) + seam_notes
 
     # Any residual missing must not overlap Spanish placements (incl. bridges).
     missing_kept = subtract_base_intervals(

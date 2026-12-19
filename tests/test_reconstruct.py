@@ -21,6 +21,37 @@ def _tone(sr: int, duration: float, freq: float, amp: float = 0.5) -> np.ndarray
     return amp * np.sin(2 * np.pi * freq * t)
 
 
+def test_render_preserves_speed_when_donor_end_clamped(tmp_path: Path) -> None:
+    """EOF-clamped donor_end must not slow the stretch (post-cut lag drift)."""
+    from jarvis_media_processor.reconstruct.models import Placement
+    from jarvis_media_processor.reconstruct.render import render_placements
+
+    sr = 1_000
+    # 5s donor tone; placement claims 10s base with speed 0.5 ⇒ 5s donor
+    # but donor_end is "clamped" so donor span equals source while base span
+    # is longer than speed allows — old code stretched 5s → 10s (rate 0.5× too
+    # slow). New code stretches 5s → 5/speed = 10s only when consistent; here
+    # donor span 4s with speed 0.96 should target ~4.167s, not full 10s base.
+    donor = _tone(sr, 4.0, 200.0)
+    placements = [
+        Placement(
+            base_start=0.0,
+            base_end=10.0,
+            donor_start=0.0,
+            donor_end=4.0,
+            speed=0.96,
+            crossfade_seconds=0.0,
+            reliable=True,
+        )
+    ]
+    canvas = render_placements(donor, sr, placements, base_duration=10.0)
+    # Energy should cover ~4/0.96 ≈ 4.17s, then silence — not a full 10s smear.
+    early = float(np.sqrt(np.mean(canvas[0, : int(3.5 * sr)] ** 2)))
+    late = float(np.sqrt(np.mean(canvas[0, int(6.0 * sr) : int(9.0 * sr)] ** 2)))
+    assert early > 0.1
+    assert late < 0.05
+
+
 def test_plan_skips_tiny_segments() -> None:
     doc = AlignmentDocument(
         strategy=SyncStrategyLevel.PIECEWISE,
