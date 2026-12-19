@@ -12,6 +12,10 @@ from jarvis_media_processor.media.errors import MediaFileNotFoundError
 
 logger = logging.getLogger(__name__)
 
+# Keep decoded WAV time aligned with container PTS. Sequential decode can
+# drop frames on damaged or gapped streams and shift every later timestamp.
+CONTAINER_TIMED_RESAMPLE = "aresample=async=1:first_pts=0"
+
 
 class FFmpegNotFoundError(RuntimeError):
     """FFmpeg executable is missing or not runnable."""
@@ -67,6 +71,8 @@ def build_extract_command(
         cmd.extend(["-map", f"0:a:{audio_stream_index}"])
     cmd.extend(
         [
+            "-af",
+            CONTAINER_TIMED_RESAMPLE,
             "-ac",
             str(channels),
             "-ar",

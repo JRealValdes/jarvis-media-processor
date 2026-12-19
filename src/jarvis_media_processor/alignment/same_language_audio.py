@@ -1238,8 +1238,8 @@ def refine_segment_by_continuity_lag_walk(
     if float(seg.base_end) - float(seg.base_start) < 45.0:
         return doc
 
-    # Bidirectional walk: seed ~2 min into the segment (or mid if shorter) so
-    # the pre-lock shoulder (e.g. cut → 01:01:40) is covered by a backward leg.
+    # Bidirectional walk: seed shortly after the segment start (or mid if
+    # shorter) so the pre-lock shoulder is covered by a backward leg.
     span = float(seg.base_end) - float(seg.base_start)
     lock_t = float(seg.base_start) + min(120.0, 0.5 * span)
     samples = walk_local_base_lags_with_continuity(

@@ -61,6 +61,7 @@ def test_extract_analysis_wav_maps_audio_stream(
     )
     assert "-map" in cmd
     assert "0:a:1" in cmd
+    assert "aresample=async=1:first_pts=0" in cmd
 
     src = tmp_path / "base.mkv"
     src.write_bytes(b"fake")

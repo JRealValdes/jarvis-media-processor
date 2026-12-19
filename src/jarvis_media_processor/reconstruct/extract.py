@@ -6,7 +6,10 @@ import logging
 import subprocess
 from pathlib import Path
 
-from jarvis_media_processor.audio.extract import resolve_ffmpeg
+from jarvis_media_processor.audio.extract import (
+    CONTAINER_TIMED_RESAMPLE,
+    resolve_ffmpeg,
+)
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.media.errors import MediaFileNotFoundError
 
@@ -60,6 +63,8 @@ def extract_donor_wav(
         cmd.extend(["-map", f"0:a:{audio_stream_index}"])
     cmd.extend(
         [
+            "-af",
+            CONTAINER_TIMED_RESAMPLE,
             "-ac",
             str(channels),
             "-ar",

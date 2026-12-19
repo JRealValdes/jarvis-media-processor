@@ -947,6 +947,32 @@ def test_close_donor_continuous_seam_common_speed_factor() -> None:
     assert any("Closed donor-continuous seam" in n for n in notes)
 
 
+def test_lag_step_gap_blocks_seam_close() -> None:
+    """Continuity lag-step gaps must stay open; seam close would erase them."""
+    from jarvis_media_processor.alignment.detect import lag_step_gap_blocks_seam_close
+    from jarvis_media_processor.alignment.models import TimelineInterval
+
+    plain = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[],
+    )
+    assert lag_step_gap_blocks_seam_close(plain) is False
+    gapped = plain.model_copy(
+        update={
+            "uncertain_intervals": [
+                TimelineInterval(
+                    start=200.0,
+                    end=204.0,
+                    timeline="base",
+                    reason="same_language_continuity_lag_step_gap",
+                )
+            ]
+        }
+    )
+    assert lag_step_gap_blocks_seam_close(gapped) is True
+
+
 def test_close_donor_continuous_seam_rejects_excessive_slowdown() -> None:
     """A large hole between short keeps would need too much speed reduction."""
     left = AlignmentSegment(

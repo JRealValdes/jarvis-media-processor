@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+import pytest
 
 from jarvis_media_processor.alignment.models import (
     AlignmentDocument,
@@ -306,3 +308,37 @@ def test_missing_gap_does_not_shift_later(tmp_path: Path) -> None:
     late = float(np.sqrt(np.mean(rendered[int(1.5 * sr) :] ** 2)))
     assert gap < 0.05
     assert late > 0.05
+
+
+def test_donor_extract_keeps_container_timing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reconstruct extracts must follow container PTS, not a short decode."""
+    from jarvis_media_processor.config import Settings
+    from jarvis_media_processor.reconstruct.extract import extract_donor_wav
+
+    src = tmp_path / "donor.mka"
+    src.write_bytes(b"fake")
+    dst = tmp_path / "donor.wav"
+    seen: list[list[str]] = []
+
+    class Result:
+        returncode = 0
+        stderr = ""
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> Result:
+        seen.append(cmd)
+        Path(cmd[-1]).write_bytes(b"RIFF")
+        return Result()
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.reconstruct.extract.resolve_ffmpeg",
+        lambda _p: "ffmpeg",
+    )
+    monkeypatch.setattr(
+        "jarvis_media_processor.reconstruct.extract.subprocess.run",
+        fake_run,
+    )
+    extract_donor_wav(src, dst, settings=Settings(_env_file=None))
+    assert seen
+    assert "aresample=async=1:first_pts=0" in seen[0]

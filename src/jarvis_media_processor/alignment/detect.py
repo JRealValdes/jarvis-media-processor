@@ -127,6 +127,13 @@ def _timing_hints_from_locks(
     return hints
 
 
+def lag_step_gap_blocks_seam_close(doc: AlignmentDocument) -> bool:
+    """True when a same-language lag step left a base gap that must stay open."""
+    if "same_language_lag_step_delta" in doc.evidence:
+        return True
+    return any("lag_step" in (item.reason or "") for item in doc.uncertain_intervals)
+
+
 def detect_alignment_from_artifacts(
     base_audio: AudioAnalysisArtifact,
     donor_audio: AudioAnalysisArtifact,
@@ -221,8 +228,8 @@ def detect_alignment_from_artifacts(
         evidence["same_language_audio_pairs"] = float(len(audio_pairs))
         doc.evidence = evidence
     if same_language_audio:
-        # Bake a film-wide residual (often ~1–2 s on PAL eng↔eng) into the affine
-        # so reconstruct starts closer before fine-warp polish.
+        # Bake a film-wide residual into the affine so reconstruct starts
+        # closer before fine-warp polish.
         doc = refine_same_language_constant_speed(doc, base_audio, donor_audio)
     excluded_for_bridge = list(excluded)
     bridges, recovered_surplus, bridge_notes = bridge_surplus_donor_gaps(
@@ -297,9 +304,10 @@ def detect_alignment_from_artifacts(
                 logger.info("%s", note)
 
     # Donor-continuous base seams: slow both neighbors by one common factor.
-    # Skip when same-language lag-step left an intentional base gap (silence /
-    # music with no donor advance) — closing would destroy the dual offset.
-    skip_seam_close = "same_language_lag_step_delta" in doc.evidence
+    # Skip when a same-language lag step left an intentional base gap. The
+    # donor stays continuous across that gap; closing it would collapse the
+    # two offsets back into one affine.
+    skip_seam_close = lag_step_gap_blocks_seam_close(doc)
     if skip_seam_close:
         doc.notes = list(doc.notes) + [
             "Skipped donor-continuous seam close (same-language lag-step gap)."

@@ -14,7 +14,7 @@ Product model and sync strategy: see GitHub issue [#16](https://github.com/JReal
 | **recipe** | Piecewise alignment segments mapping donor onto the base timeline. |
 | **golden** | Frozen expected fixture for regression (known-good recipe or walk exclusions). |
 
-Full stage map and deliverables: [docs/graft-pipeline.md](docs/graft-pipeline.md).
+Full stage map and deliverables: [docs/graft-pipeline.md](docs/graft-pipeline.md). Same-language match audio: [docs/same-language-audio.md](docs/same-language-audio.md).
 
 Original inputs are never modified or overwritten.
 

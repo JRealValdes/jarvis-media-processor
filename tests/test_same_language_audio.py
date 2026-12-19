@@ -534,21 +534,21 @@ def test_detect_lag_reacquisition_after_quiet_gap() -> None:
     """Lock-loss then a new lag plateau becomes an offset step with base gap."""
     samples = [
         LocalBaseLagSample(base_time=float(t), lag_seconds=-0.7, score=0.85)
-        for t in range(4200, 4330, 10)
+        for t in range(100, 230, 10)
     ] + [
         # Quiet / weak intervening region
         LocalBaseLagSample(base_time=float(t), lag_seconds=0.0, score=0.25)
-        for t in range(4340, 4500, 15)
+        for t in range(240, 400, 15)
     ] + [
         LocalBaseLagSample(base_time=float(t), lag_seconds=-7.7, score=0.8)
-        for t in range(4520, 4600, 10)
+        for t in range(420, 500, 10)
     ]
     br = detect_lag_reacquisition_break(
         samples, min_abs_delta=2.0, min_gap_seconds=20.0, side_window=3
     )
     assert br is not None
     assert br.lag_delta < -2.0
-    assert br.pre_end_base < 4340.0
+    assert br.pre_end_base < 240.0
     assert br.post_start_base > br.pre_end_base
 
 
