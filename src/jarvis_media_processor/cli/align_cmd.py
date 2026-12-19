@@ -56,6 +56,16 @@ def align_command(
             help="Donor 0-based match stream index (overrides language).",
         ),
     ] = None,
+    same_language_audio: Annotated[
+        bool,
+        typer.Option(
+            "--same-language-audio",
+            help=(
+                "Force same-language audio evidence (constrained prior pairing). "
+                "Also inferred when base/donor match languages are equal."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Detect escalating temporal alignment between base and donor."""
     from jarvis_media_processor.media import (
@@ -80,7 +90,9 @@ def align_command(
             language=donor_match_language,
             stream_index=donor_match_stream,
         )
-        same_language = match_languages_equal(base_audio_language, donor_match_language)
+        same_language = bool(same_language_audio) or match_languages_equal(
+            base_audio_language, donor_match_language
+        )
         if (
             not same_language
             and (

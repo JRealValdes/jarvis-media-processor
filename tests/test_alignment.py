@@ -275,7 +275,7 @@ def test_same_language_audio_skips_downweight_on_fused_path() -> None:
     )
     assert downweighted.evidence.get("fusion") == "fused_downweighted_audio"
     assert same_lang.evidence.get("fusion") == "fused_same_language_audio"
-    assert same_lang.evidence.get("same_language_audio") is True
+    assert same_lang.evidence.get("same_language_audio") == 1
     assert any("Same-language match audio" in n for n in same_lang.notes)
     assert same_lang.global_offset_seconds is not None
     assert abs(same_lang.global_offset_seconds - (-5.0)) < 0.25
@@ -945,6 +945,32 @@ def test_close_donor_continuous_seam_common_speed_factor() -> None:
     assert right_absorb == pytest.approx(gap * b_r / (b_l + b_r))
     assert left_absorb < right_absorb
     assert any("Closed donor-continuous seam" in n for n in notes)
+
+
+def test_lag_step_gap_blocks_seam_close() -> None:
+    """Continuity lag-step gaps must stay open; seam close would erase them."""
+    from jarvis_media_processor.alignment.detect import lag_step_gap_blocks_seam_close
+    from jarvis_media_processor.alignment.models import TimelineInterval
+
+    plain = AlignmentDocument(
+        strategy=SyncStrategyLevel.PIECEWISE,
+        confidence=0.8,
+        segments=[],
+    )
+    assert lag_step_gap_blocks_seam_close(plain) is False
+    gapped = plain.model_copy(
+        update={
+            "uncertain_intervals": [
+                TimelineInterval(
+                    start=200.0,
+                    end=204.0,
+                    timeline="base",
+                    reason="same_language_continuity_lag_step_gap",
+                )
+            ]
+        }
+    )
+    assert lag_step_gap_blocks_seam_close(gapped) is True
 
 
 def test_close_donor_continuous_seam_rejects_excessive_slowdown() -> None:

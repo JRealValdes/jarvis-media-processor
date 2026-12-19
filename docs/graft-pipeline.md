@@ -83,6 +83,8 @@ Visual-first fit: matches + activity pairs, **minus** walk exclusions, plus brid
 
 Optional **audio-offset refine** inside align: small global/segment nudge from audio envelopes (not the same as fine-warp).
 
+When match audio is the **same language**, align uses a constrained speed/offset prior, onset residuals, and a continuity lag walk. Lag-step gaps stay uncertain (silence), not an automatic base fill. See [same-language-audio.md](same-language-audio.md).
+
 Regression fast path: replay estimate from frozen matches + frozen exclusions → golden segments (`skeleton.json`).
 
 ### 5. Reconstruct — apply the recipe to audio

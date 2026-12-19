@@ -122,7 +122,16 @@ def render_placements(
         )
         donor_chunk = _ensure_2d(donor_chunk)
         source_duration = max(1e-6, placement.donor_end - placement.donor_start)
-        target_duration = max(1e-6, placement.base_end - placement.base_start)
+        # Honor placement.speed (donor≈speed·base+offset). Stretching to the
+        # declared base span when donor_end was EOF-clamped silently changes
+        # the rate and causes post-cut lag drift.
+        speed = float(placement.speed) if float(placement.speed) > 1e-9 else 1.0
+        target_duration = max(1e-6, source_duration / speed)
+        declared_span = max(1e-6, placement.base_end - placement.base_start)
+        # Never force a longer canvas than speed allows (that was the drift bug);
+        # if declared span is shorter, clip to the declared window.
+        if target_duration > declared_span + 1e-3:
+            target_duration = declared_span
         stretched = _time_stretch(
             donor_chunk,
             source_duration=source_duration,
