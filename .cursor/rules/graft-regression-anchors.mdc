@@ -25,6 +25,7 @@ Each folder has `skeleton.json` (fast CI) and `walk.json` (slow / `pytest -m slo
 - Keep duration-compatible asserts (`donor_span ≈ speed * base_span`) for golden geometries
 - Prefer `tests/test_regression_skeletons.py` for estimate / bridge / seam changes
 - Prefer `tests/test_regression_curve_walk.py` (`-m slow`) for curve-walk / frame-confirm
+- Every PR must pass `uv run pytest tests/test_regression_curve_walk.py -m slow -q` before merge (see `slow-regression-before-merge.mdc`)
 - If behavior intentionally changes, re-pack with `jmp regression pack` and say why — do not drop anchors
 - Add failing geometries as anonymous unit cases without weakening existing anchors
 

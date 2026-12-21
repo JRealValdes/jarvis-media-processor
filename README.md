@@ -260,10 +260,13 @@ Live percent / ETA prints on stderr while encoding (disable with `--no-progress`
 ```bash
 uv sync
 uv run pytest
+uv run pytest tests/test_regression_curve_walk.py -m slow -q
 uv run ruff check src tests
 uv run ruff format --check src tests
 uv run mypy
 ```
+
+Default `pytest` skips title curve-walk (`-m 'not slow'`). Run the slow command above before merging a PR.
 
 Auto-format:
 

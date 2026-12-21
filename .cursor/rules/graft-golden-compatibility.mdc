@@ -21,6 +21,9 @@ break them**.
    or consumable so anchors remain valid references.
 4. **Fix bugs without discarding goldens** — if code regresses vs golden, fix
    the code. Only re-pack when the *intended* good behavior changes.
+5. **Prove walk goldens before merge** — default pytest skips slow replay.
+   Run `uv run pytest tests/test_regression_curve_walk.py -m slow -q` on every
+   PR (see `slow-regression-before-merge.mdc`).
 
 ## Breaking change (rare)
 

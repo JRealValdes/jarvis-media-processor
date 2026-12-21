@@ -48,7 +48,7 @@ As soon as the issue work is **complete**, verified, and **all related changes a
 
 1. **Push** the feature branch to `origin`
 2. **Open a PR** into `main` (title ends with `(#X)`; body links `Closes #X` when the issue is fully done)
-3. **Squash-merge** the PR into `main` (after checks are green / user is satisfied) — always `gh pr merge --squash`, never a merge commit
+3. **Squash-merge** the PR into `main` (after fast pytest **and** `pytest -m slow` are green / user is satisfied) — always `gh pr merge --squash`, never a merge commit
 4. **Branch cleanup** — delete remote feature branch if it remains, delete local feature branch, check out `main`, pull/prune
 
 Propose this chain in one short message. **Do not** push, open the PR, merge, or delete branches until the user confirms (they may confirm the whole chain at once).
