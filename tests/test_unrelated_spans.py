@@ -11,6 +11,7 @@ from jarvis_media_processor.alignment.curve_walk import (
     _find_forward_surplus,
     _missing_gap_credible,
     find_initial_lock,
+    surplus_resume_credible,
     walk_activity_curves,
 )
 from jarvis_media_processor.alignment.evidence import (
@@ -80,6 +81,15 @@ def _donor_with_mid_speed_change() -> tuple[ActivityEnvelope, ActivityEnvelope, 
         times=times, values=values, sample_period=base.sample_period
     )
     return base, donor, true_speed
+
+
+def test_surplus_resume_credible_allows_weak_short_ads() -> None:
+    """Short real ads may resume below the activity-pair 0.50 floor."""
+    assert surplus_resume_credible(resume_score=0.33, slip_seconds=12.0) is True
+    assert surplus_resume_credible(resume_score=0.46, slip_seconds=35.0) is True
+    assert surplus_resume_credible(resume_score=0.50, slip_seconds=45.0) is True
+    assert surplus_resume_credible(resume_score=0.54, slip_seconds=46.0) is False
+    assert surplus_resume_credible(resume_score=0.55, slip_seconds=46.0) is True
 
 
 def test_curve_walk_rejects_weak_surplus_resume() -> None:
