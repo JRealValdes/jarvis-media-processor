@@ -31,4 +31,4 @@ Canonical detail: [docs/graft-pipeline.md](../../docs/graft-pipeline.md).
 
 Fine-warp uses a **dense lag field** `L(t)` (not a single global delay); local drift ≈ mild stretch/compress. It does **not** re-find ads/gaps, recompute segment speeds, or snap dialogue landmarks 1:1.
 
-When discussing regression: fast CI locks estimate+plan from `skeleton.json`; slow (`pytest -m slow`) locks title curve-walk from `walk.json`.
+When discussing regression: fast CI locks estimate+plan from `skeleton.json`; slow (`pytest -m slow`) locks title curve-walk from `walk.json`. Every PR must pass the slow suite before merge.

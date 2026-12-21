@@ -25,6 +25,9 @@ Private title ↔ slug map (local only): `.jmp/regression-anchors.local.json`.
 
 3. **Curve-walk replay** from `walk.json`
 
+Default `pytest` skips slow. Every PR into `main` must still run
+`uv run pytest tests/test_regression_curve_walk.py -m slow -q` before merge.
+
 ## Pack (after user listen-OK)
 
 ```bash

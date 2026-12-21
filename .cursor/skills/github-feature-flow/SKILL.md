@@ -100,8 +100,12 @@ gh pr create --title "<English summary> (#<N>)" --body-file <file>
 Closes #<N>.
 
 ## Test plan
+- [ ] `uv run pytest`
+- [ ] `uv run pytest tests/test_regression_curve_walk.py -m slow -q`
 - [ ] …
 ```
+
+Slow walk replay is required before merge. Default pytest skips it.
 
 `Closes #<N>` associates the PR with the issue and closes it on merge. Use `Refs #<N>` instead if the PR is partial and must not close the issue.
 

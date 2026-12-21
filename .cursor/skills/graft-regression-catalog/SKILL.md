@@ -67,6 +67,8 @@ uv run pytest tests/test_regression_skeletons.py -q
 uv run pytest tests/test_regression_curve_walk.py -m slow -q
 ```
 
+Slow walk replay is required, not optional. Default pytest skips it.
+
 6. Propose Conventional Commit (e.g. `test: add regression anchor-NN fixtures`)
    on the active feature branch; do not commit until the user confirms if
    incremental-commits rules require it.

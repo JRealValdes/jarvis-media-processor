@@ -1,0 +1,31 @@
+---
+description: Require slow curve-walk replay before merging any PR
+alwaysApply: true
+---
+
+# Slow regression before merge
+
+Default `pytest` skips title curve-walk (`addopts = "-m 'not slow'"`). Fast
+skeleton tests do **not** re-run walk. A PR can look green while listen-OK
+`walk.json` goldens are already broken.
+
+## Rule
+
+Every PR into `main` must pass the full slow walk suite **before merge**:
+
+```bash
+uv run pytest tests/test_regression_curve_walk.py -m slow -q
+```
+
+Also run default fast pytest. Do not treat `-m 'not slow'` as sufficient.
+
+## When changing sync / graft / walk / fixtures
+
+Run the slow suite on the feature branch after the change, not only at the
+end if time allows. If a golden fails, fix the code. Re-pack only when the
+intended good behavior changed and listen-OK was re-validated.
+
+## Reporting
+
+Record the slow command and result in the PR test plan. Do not mark slow as
+optional.

@@ -22,7 +22,7 @@ add CI value:
      `.jmp/regression-anchors.local.json`)
    - `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"`
    - Update local map only under `.jmp/` (never commit real titles)
-   - Run fast tests; offer `pytest -m slow` for walk replay
+   - Run fast tests and `pytest -m slow` for walk replay
    - Commit on the feature branch when verified
 
 Never write real movie titles into `tests/`, `docs/`, rules, issue/PR bodies, or
