@@ -28,6 +28,7 @@ def test_head_tail_lock_catalog_replay_is_consistent(slug: str) -> None:
 
     assert result.status in {
         "accepted_linear",
+        "accepted_linear_with_cuts",
         "linear_with_cuts",
         "rejected",
         "missing_lock",

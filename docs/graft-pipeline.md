@@ -58,7 +58,10 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 | Step | Role | Deliverable |
 |------|------|-------------|
 | Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
+| Head/tail lock (strategy-0) | Cheap shared-content head and tail locks, linear map, interior probes, optional surplus/missing recovery | Accept a coarse recipe, or fall back |
 | Activity sync / chunking | Coarse speed/offset from activity envelopes | Pairs + optional `activity_sync.json` |
+
+If strategy-0 accepts, curve-walk is skipped. Fine-warp and post-export audit still run.
 
 ### 3. Curve-walk (structure on the donor/base)
 

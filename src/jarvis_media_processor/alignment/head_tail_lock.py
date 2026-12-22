@@ -1,28 +1,36 @@
 """Cheap head/tail content lock: start/end sequences, then a linear map.
 
-Strategy-0 prototype. Locates the first and last shared picture content,
-fits ``donor ≈ speed × base + offset``, and probes the interior. Titles that
-fail the probes are left for the current dense pipeline.
+Strategy-0 locates the first and last shared picture content, fits
+``donor ≈ speed × base + offset``, probes the interior, and recovers
+surplus/missing cuts when the background map stays linear. Titles that fail
+are left for the current dense pipeline.
 
-This module does not emit production ``AlignmentDocument`` recipes and does
-not replace curve-walk, reconstruct, or fine-warp.
+Fine-warp, reconstruct, mux, and post-export audit stay on the cheap path.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import resample
 
+from jarvis_media_processor.alignment.models import (
+    AlignmentDocument,
+    AlignmentSegment,
+    SyncStrategyLevel,
+    TimelineInterval,
+)
 from jarvis_media_processor.video.activity import (
     ActivityEnvelope,
     build_activity_envelope,
     normalize_activity,
 )
 from jarvis_media_processor.video.confirm import frame_distance_at
+from jarvis_media_processor.video.hashing import phash_distance
 from jarvis_media_processor.video.models import SampledFrame
 
 _DEFAULT_SPEED_SEEDS = (1.0, 0.96, 0.959, 24.0 / 23.976, 25.0 / 24.0)
@@ -69,6 +77,9 @@ class HeadTailLockResult:
     notes: list[str] = field(default_factory=list)
     probe_ok_ratio: float = 0.0
     median_residual_seconds: float | None = None
+    surplus_donor: list[tuple[float, float]] = field(default_factory=list)
+    missing_base: list[tuple[float, float]] = field(default_factory=list)
+    keep_segments: list[AlignmentSegment] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -118,15 +129,27 @@ def _slide_scores(
     query: NDArray[np.float64],
     target: NDArray[np.float64],
 ) -> NDArray[np.float64] | None:
+    """Locally normalized sliding correlation.
+
+    Global z-score of the full donor envelope collapses when a long flat
+    credits tail changes the title mean/std. Score each window on its own.
+    """
     a = normalize_activity(query)
-    b = normalize_activity(target)
+    b = np.asarray(target, dtype=np.float64)
     if a.size < 8 or b.size < a.size:
         return None
-    if float(np.std(a)) < 1e-9 or float(np.std(b)) < 1e-9:
+    if float(np.std(a)) < 1e-9:
         return None
-    corr = np.correlate(b, a, mode="valid")
-    energy = np.sqrt(np.convolve(b * b, np.ones(a.size, dtype=np.float64), mode="valid"))
-    return corr / (float(np.linalg.norm(a)) * energy + 1e-12)
+    n = int(a.size)
+    windows = np.lib.stride_tricks.sliding_window_view(b, n)
+    mean = windows.mean(axis=1, keepdims=True)
+    std = windows.std(axis=1, keepdims=True)
+    safe = np.maximum(std, 1e-9)
+    normed = (windows - mean) / safe
+    scores = (normed @ a) / float(n)
+    scores = np.asarray(scores, dtype=np.float64)
+    scores[std[:, 0] < 1e-9] = 0.0
+    return scores
 
 
 def _best_and_runner_up(
@@ -357,6 +380,8 @@ def find_content_lock(
     speed_seeds: Sequence[float] = _DEFAULT_SPEED_SEEDS,
     donor_hint: float | None = None,
     donor_hint_radius: float = 24.0,
+    skip_before_time: float | None = None,
+    skip_after_time: float | None = None,
 ) -> ContentLock | None:
     """Find a start (or end) content lock by activity sequence search."""
     if len(base_frames) < 8 or len(donor_frames) < 8:
@@ -384,6 +409,11 @@ def find_content_lock(
 
     fallback: ContentLock | None = None
     for base_index in indices:
+        base_time_preview = float(base_act.times[base_index])
+        if skip_before_time is not None and base_time_preview < skip_before_time:
+            continue
+        if skip_after_time is not None and base_time_preview > skip_after_time:
+            continue
         ranked = _rank_activity_windows(
             base_act,
             donor_act,
@@ -568,8 +598,19 @@ def evaluate_head_tail_lock_alignment(
         window_seconds=window_seconds,
     )
     end = None
+    credits_seconds = trailing_credits_seconds(base_frames, base_env)
+    base_duration = max(f.time_seconds for f in base_frames)
+    tail_search_seconds = max(120.0, min(480.0, credits_seconds + window_seconds + 36.0))
+    picture_tail_limit = max(0.0, base_duration - credits_seconds)
+    if credits_seconds >= 24.0:
+        notes.append(
+            f"Trailing credits-like span {credits_seconds:.1f}s; "
+            f"tail search window {tail_search_seconds:.1f}s."
+        )
     if start is not None:
-        base_end_guess = max(f.time_seconds for f in base_frames) - window_seconds
+        base_end_guess = picture_tail_limit - window_seconds
+        if base_end_guess <= start.base_time:
+            base_end_guess = base_duration - window_seconds
         for seed in (start.speed, 1.0, 0.96, 0.959, 25.0 / 24.0):
             hint = start.donor_time + float(seed) * (base_end_guess - start.base_time)
             hinted = find_content_lock(
@@ -579,9 +620,10 @@ def evaluate_head_tail_lock_alignment(
                 base_activity=base_env,
                 donor_activity=donor_env,
                 window_seconds=window_seconds,
-                head_search_seconds=120.0,
+                head_search_seconds=tail_search_seconds,
                 donor_hint=hint,
                 donor_hint_radius=30.0,
+                skip_after_time=picture_tail_limit if credits_seconds >= 24.0 else None,
             )
             if hinted is None:
                 continue
@@ -595,8 +637,36 @@ def evaluate_head_tail_lock_alignment(
             base_activity=base_env,
             donor_activity=donor_env,
             window_seconds=window_seconds,
-            head_search_seconds=120.0,
+            head_search_seconds=tail_search_seconds,
+            skip_after_time=picture_tail_limit if credits_seconds >= 24.0 else None,
         )
+    if end is None and credits_seconds >= 24.0:
+        # Shared credits may still lock if picture content did not.
+        end = find_content_lock(
+            base_frames,
+            donor_frames,
+            reverse=True,
+            base_activity=base_env,
+            donor_activity=donor_env,
+            window_seconds=window_seconds,
+            head_search_seconds=tail_search_seconds,
+        )
+    if end is None:
+        expanded = min(480.0, max(tail_search_seconds, 0.12 * base_duration))
+        if expanded > tail_search_seconds + 1.0:
+            notes.append(
+                f"Tail lock missed in {tail_search_seconds:.0f}s; "
+                f"expanding search to {expanded:.0f}s."
+            )
+            end = find_content_lock(
+                base_frames,
+                donor_frames,
+                reverse=True,
+                base_activity=base_env,
+                donor_activity=donor_env,
+                window_seconds=window_seconds,
+                head_search_seconds=expanded,
+            )
     if start is None or end is None:
         notes.append("Could not lock both the head and the tail of shared content.")
         return HeadTailLockResult(
@@ -694,7 +764,7 @@ def evaluate_head_tail_lock_alignment(
         status = "rejected"
         notes.append("Head/tail lock hypothesis rejected; escalate to the dense pipeline.")
 
-    return HeadTailLockResult(
+    result = HeadTailLockResult(
         start=start,
         end=end,
         speed=speed,
@@ -705,6 +775,586 @@ def evaluate_head_tail_lock_alignment(
         notes=notes,
         probe_ok_ratio=ratio,
         median_residual_seconds=median_res,
+    )
+    recovered = recover_linear_cuts(
+        result,
+        base_frames,
+        donor_frames,
+        base_activity=base_env,
+        donor_activity=donor_env,
+        window_seconds=min(24.0, window_seconds),
+        max_median_residual=max_median_residual,
+        min_probe_ok_ratio=min_probe_ok_ratio,
+    )
+    return recovered
+
+
+def trailing_credits_seconds(
+    frames: Sequence[SampledFrame],
+    envelope: ActivityEnvelope | None = None,
+    *,
+    max_lookback: float = 420.0,
+    window_seconds: float = 24.0,
+    hop_seconds: float = 8.0,
+) -> float:
+    """Estimate a trailing credits-like span from hash uniqueness and activity."""
+    if len(frames) < 12:
+        return 0.0
+    end_t = float(frames[-1].time_seconds)
+    start_limit = max(float(frames[0].time_seconds), end_t - max_lookback)
+    credits = 0.0
+    t = end_t
+    while t - window_seconds >= start_limit:
+        t0 = t - window_seconds
+        if not _window_looks_like_credits(frames, envelope, t0, t):
+            break
+        credits = end_t - t0
+        t -= hop_seconds
+    return float(credits)
+
+
+def _window_looks_like_credits(
+    frames: Sequence[SampledFrame],
+    envelope: ActivityEnvelope | None,
+    start: float,
+    end: float,
+) -> bool:
+    window = [f for f in frames if start - 1e-6 <= f.time_seconds <= end + 1e-6]
+    if len(window) < 6:
+        return False
+    hashes = [f.phash for f in window]
+    unique_ratio = len(set(hashes)) / float(len(hashes))
+    steps = [phash_distance(hashes[i], hashes[i + 1]) for i in range(len(hashes) - 1)]
+    median_step = float(np.median(steps)) if steps else 64.0
+    low_activity = False
+    if envelope is not None and envelope.times.size:
+        mask = (envelope.times >= start) & (envelope.times <= end)
+        if int(np.count_nonzero(mask)) >= 4:
+            vals = np.asarray(envelope.values[mask], dtype=np.float64)
+            title = np.asarray(envelope.values, dtype=np.float64)
+            low_activity = float(np.std(vals)) < 0.35 * max(float(np.std(title)), 1e-6)
+    return unique_ratio < 0.55 or median_step <= 10.0 or (unique_ratio < 0.75 and low_activity)
+
+
+def recover_linear_cuts(
+    result: HeadTailLockResult,
+    base_frames: Sequence[SampledFrame],
+    donor_frames: Sequence[SampledFrame],
+    *,
+    base_activity: ActivityEnvelope | None = None,
+    donor_activity: ActivityEnvelope | None = None,
+    window_seconds: float = 24.0,
+    hop_seconds: float = 6.0,
+    max_surplus_seconds: float = 180.0,
+    max_missing_seconds: float = 90.0,
+    jump_seconds: float = 8.0,
+    max_median_residual: float = 2.5,
+    min_probe_ok_ratio: float = 0.7,
+) -> HeadTailLockResult:
+    """Recover surplus/missing cuts on a linear background map."""
+    if (
+        result.start is None
+        or result.end is None
+        or result.speed is None
+        or result.offset_seconds is None
+    ):
+        return result
+    if result.status in {"missing_lock", "degenerate_span", "speed_out_of_range"}:
+        return result
+
+    original_accepted = bool(result.accepted)
+    original_status = str(result.status)
+    original_speed = float(result.speed)
+    original_offset = float(result.offset_seconds)
+    original_ratio = float(result.probe_ok_ratio)
+    original_median = result.median_residual_seconds
+
+    def _restore_original() -> HeadTailLockResult:
+        result.accepted = original_accepted
+        result.status = original_status
+        result.speed = original_speed
+        result.offset_seconds = original_offset
+        result.probe_ok_ratio = original_ratio
+        result.median_residual_seconds = original_median
+        result.surplus_donor = []
+        result.missing_base = []
+        if original_accepted:
+            result.keep_segments = _keeps_from_linear_cuts(
+                start_base=0.0,
+                end_base=float(base_frames[-1].time_seconds) if base_frames else 0.0,
+                start_donor=max(0.0, original_offset),
+                speed=original_speed,
+                offset=original_offset,
+                surplus=[],
+                missing=[],
+                donor_end=float(donor_frames[-1].time_seconds) if donor_frames else 0.0,
+                confidence=max(0.55, original_ratio),
+            )
+        return result
+
+    speed = float(result.speed)
+    # Prefer the head-window speed when the two-point slope was biased by cuts.
+    if abs(float(result.start.speed) - speed) > 0.02:
+        speed = float(result.start.speed)
+        offset = float(result.start.donor_time) - speed * float(result.start.base_time)
+        result.notes.append(
+            f"Using head-window speed {speed:.4f} for cut recovery "
+            f"(endpoint slope was {result.speed:.4f})."
+        )
+    else:
+        offset = float(result.offset_seconds)
+
+    base_env = _uniform_envelope(_ensure_activity(base_frames, base_activity))
+    donor_env = _uniform_envelope(_ensure_activity(donor_frames, donor_activity))
+    surplus: list[tuple[float, float]] = []
+    missing: list[tuple[float, float]] = []
+    samples: list[tuple[float, float, float]] = []
+    offset_now = offset
+    base_t = float(result.start.base_time)
+    end_t = float(result.end.base_time)
+    lost = 0
+    attempts = 0
+    hits = 0
+    while base_t <= end_t + 1e-6:
+        predicted = speed * base_t + offset_now
+        attempts += 1
+        matched = _match_donor_at(
+            base_frames,
+            donor_frames,
+            base_env,
+            donor_env,
+            base_time=base_t,
+            predicted=predicted,
+            speed=speed,
+            window_seconds=window_seconds,
+            radius=5.0,
+        )
+        if matched is None and lost >= 1:
+            ahead = _match_donor_ahead(
+                base_frames,
+                donor_frames,
+                base_time=base_t,
+                predicted=predicted,
+                speed=speed,
+                window_seconds=window_seconds,
+                max_ahead=max_surplus_seconds,
+            )
+            if ahead is not None and 8.0 <= (ahead - predicted) <= max_surplus_seconds:
+                surplus.append((predicted, ahead))
+                result.notes.append(
+                    f"Surplus donor {predicted:.1f}-{ahead:.1f}s near base {base_t:.1f}s."
+                )
+                offset_now += ahead - predicted
+                matched = ahead
+            else:
+                skipped = _match_after_missing_base(
+                    base_frames,
+                    donor_frames,
+                    base_time=base_t,
+                    predicted=predicted,
+                    speed=speed,
+                    window_seconds=window_seconds,
+                    max_missing=max_missing_seconds,
+                    hop_seconds=1.0,
+                )
+                if skipped is not None and (skipped[0] - base_t) >= 8.0:
+                    resume_base, matched = skipped
+                    missing.append((base_t, resume_base))
+                    result.notes.append(f"Missing base {base_t:.1f}-{resume_base:.1f}s.")
+                    base_t = resume_base
+                    offset_now = matched - speed * base_t
+        if matched is not None:
+            new_offset = matched - speed * base_t
+            if abs(new_offset - offset_now) >= jump_seconds:
+                if new_offset > offset_now:
+                    surplus.append((speed * base_t + offset_now, matched))
+                else:
+                    missing.append((base_t, base_t + (offset_now - new_offset) / speed))
+                offset_now = new_offset
+            samples.append((base_t, matched, matched - (speed * base_t + offset)))
+            hits += 1
+            lost = 0
+        else:
+            lost += 1
+        base_t += hop_seconds
+    if attempts and hits / attempts < 0.45:
+        result.notes.append("Cut recovery matched too few hops; keeping the pre-recovery decision.")
+        if original_accepted:
+            result.accepted = False
+            result.status = "linear_with_cuts"
+            result.notes.append(
+                "Strategy-0 fallback: linear probes passed but cut scan was inconclusive."
+            )
+            return result
+        return _restore_original()
+
+    base_end = float(base_frames[-1].time_seconds) if base_frames else float(result.end.base_time)
+    donor_end = float(donor_frames[-1].time_seconds) if donor_frames else 0.0
+    keeps = _keeps_from_linear_cuts(
+        start_base=0.0,
+        end_base=base_end,
+        start_donor=max(0.0, offset),
+        speed=speed,
+        offset=offset,
+        surplus=surplus,
+        missing=missing,
+        donor_end=donor_end,
+        confidence=max(0.55, float(result.probe_ok_ratio)),
+    )
+    result.speed = speed
+    result.offset_seconds = offset
+    result.surplus_donor = surplus
+    result.missing_base = missing
+    result.keep_segments = keeps
+
+    if not surplus and not missing:
+        if result.accepted:
+            result.keep_segments = keeps
+        return result
+
+    post_ok, post_ratio, post_median = _probe_keeps(
+        keeps,
+        base_frames,
+        donor_frames,
+        base_env,
+        donor_env,
+        window_seconds=window_seconds,
+        residual_ok=max_median_residual,
+    )
+    result.probe_ok_ratio = post_ratio
+    result.median_residual_seconds = post_median
+    locks_ok = (
+        result.start.unique
+        and result.end.unique
+        and result.start.bidirectional_ok
+        and result.end.bidirectional_ok
+    )
+    if (
+        locks_ok
+        and post_ok
+        and post_ratio >= min_probe_ok_ratio
+        and post_median is not None
+        and post_median <= max_median_residual
+        and len(surplus) + len(missing) <= 8
+    ):
+        result.accepted = True
+        result.status = "accepted_linear_with_cuts"
+        result.notes.append(
+            f"Accepted linear background with {len(surplus)} surplus and "
+            f"{len(missing)} missing cuts; probes={post_ratio:.2f}."
+        )
+        return result
+    result.notes.append(
+        "Surplus/missing recovery did not confirm; keeping the pre-recovery decision."
+    )
+    return _restore_original()
+
+
+def _match_donor_at(
+    base_frames: Sequence[SampledFrame],
+    donor_frames: Sequence[SampledFrame],
+    base_env: _UniformEnvelope,
+    donor_env: _UniformEnvelope,
+    *,
+    base_time: float,
+    predicted: float,
+    speed: float,
+    window_seconds: float,
+    radius: float,
+) -> float | None:
+    base_index = int(np.searchsorted(base_env.times, base_time, side="left"))
+    window_samples = max(8, int(round(window_seconds / base_env.period)))
+    found = _search_near_prediction(
+        base_env,
+        donor_env,
+        base_index=base_index,
+        window_samples=window_samples,
+        speed=speed,
+        predicted_donor_time=predicted,
+        radius_seconds=radius,
+        min_activity_score=0.40,
+    )
+    probe = predicted if found is None else float(found[0])
+    refined_t, votes, checked, mean_d = _refine_donor_time_by_frames(
+        base_frames,
+        donor_frames,
+        base_time=base_time,
+        donor_time=probe,
+        speed=speed,
+        window_seconds=window_seconds,
+        radius=1.25,
+    )
+    if checked == 0 or votes < 2 or mean_d > 18.0:
+        return None
+    if abs(refined_t - predicted) > radius + 1.0:
+        return None
+    return float(refined_t)
+
+
+def _match_donor_ahead(
+    base_frames: Sequence[SampledFrame],
+    donor_frames: Sequence[SampledFrame],
+    *,
+    base_time: float,
+    predicted: float,
+    speed: float,
+    window_seconds: float,
+    max_ahead: float,
+) -> float | None:
+    best_t: float | None = None
+    best_score = (-1, 64.0)
+    t = predicted + 2.0
+    while t <= predicted + max_ahead + 1e-9:
+        votes, checked, mean_d = _frame_votes(
+            base_frames,
+            donor_frames,
+            base_time=base_time,
+            donor_time=t,
+            speed=speed,
+            window_seconds=min(12.0, window_seconds),
+            samples=4,
+        )
+        if checked and votes >= 2 and mean_d <= 12.0 and (votes, -mean_d) > best_score:
+            best_score = (votes, -mean_d)
+            best_t = t
+        t += 1.0
+    return best_t
+
+
+def _match_after_missing_base(
+    base_frames: Sequence[SampledFrame],
+    donor_frames: Sequence[SampledFrame],
+    *,
+    base_time: float,
+    predicted: float,
+    speed: float,
+    window_seconds: float,
+    max_missing: float,
+    hop_seconds: float,
+) -> tuple[float, float] | None:
+    t = base_time + hop_seconds
+    while t <= base_time + max_missing + 1e-9:
+        votes, checked, mean_d = _frame_votes(
+            base_frames,
+            donor_frames,
+            base_time=t,
+            donor_time=predicted,
+            speed=speed,
+            window_seconds=min(12.0, window_seconds),
+            samples=4,
+        )
+        if checked and votes >= 2 and mean_d <= 12.0:
+            return float(t), float(predicted)
+        t += hop_seconds
+    return None
+
+
+def _keeps_from_linear_cuts(
+    *,
+    start_base: float,
+    end_base: float,
+    start_donor: float,
+    speed: float,
+    offset: float,
+    surplus: list[tuple[float, float]],
+    missing: list[tuple[float, float]],
+    donor_end: float,
+    confidence: float,
+) -> list[AlignmentSegment]:
+    cuts: list[tuple[str, float, float]] = [("surplus", a, b) for a, b in surplus] + [
+        ("missing", a, b) for a, b in missing
+    ]
+    offset_now = offset
+    if offset >= 0.0:
+        base_cursor = max(0.0, start_base)
+        donor_cursor = offset
+    else:
+        base_cursor = max(0.0, -offset / speed if speed else 0.0)
+        donor_cursor = 0.0
+    keeps: list[AlignmentSegment] = []
+
+    def _emit(base_end: float) -> None:
+        nonlocal base_cursor, donor_cursor
+        if base_end - base_cursor < 1.0:
+            return
+        donor_end_seg = speed * base_end + offset_now
+        donor_start_seg = max(0.0, donor_cursor)
+        donor_end_seg = min(donor_end, max(donor_start_seg + 0.5, donor_end_seg))
+        keeps.append(
+            AlignmentSegment(
+                base_start=base_cursor,
+                base_end=base_end,
+                donor_start=donor_start_seg,
+                donor_end=donor_end_seg,
+                speed=speed,
+                offset_seconds=offset_now,
+                confidence=min(1.0, max(0.0, confidence)),
+            )
+        )
+        base_cursor = base_end
+        donor_cursor = donor_end_seg
+
+    events: list[tuple[float, str, float, float]] = []
+    for kind, a, b in cuts:
+        if kind == "surplus":
+            # Surplus donor interval maps back to the current base time.
+            base_at = (a - offset_now) / speed if speed else a
+            events.append((base_at, kind, a, b))
+        else:
+            events.append((a, kind, a, b))
+    events.sort(key=lambda item: item[0])
+    for base_at, kind, a, b in events:
+        _emit(max(base_cursor, min(end_base, base_at)))
+        if kind == "surplus":
+            donor_cursor = b
+            offset_now += b - a
+        else:
+            base_cursor = b
+            offset_now = donor_cursor - speed * base_cursor
+    _emit(end_base)
+    return keeps
+
+
+def _probe_keeps(
+    keeps: Sequence[AlignmentSegment],
+    base_frames: Sequence[SampledFrame],
+    donor_frames: Sequence[SampledFrame],
+    base_env: _UniformEnvelope,
+    donor_env: _UniformEnvelope,
+    *,
+    window_seconds: float,
+    residual_ok: float,
+) -> tuple[bool, float, float | None]:
+    probes: list[InteriorProbe] = []
+    for seg in keeps:
+        if seg.base_end - seg.base_start < 20.0:
+            continue
+        probes.extend(
+            _probe_interior(
+                base_frames,
+                donor_frames,
+                base_env,
+                donor_env,
+                speed=float(seg.speed),
+                offset=float(seg.offset_seconds),
+                start_base=float(seg.base_start),
+                end_base=float(seg.base_end),
+                probe_count=4,
+                window_seconds=window_seconds,
+                search_radius=4.0,
+                residual_ok=residual_ok,
+                min_frame_votes=2,
+            )
+        )
+    if not probes:
+        return False, 0.0, None
+    ok_n = sum(1 for p in probes if p.ok)
+    ratio = ok_n / len(probes)
+    residuals = [p.residual_seconds for p in probes if p.residual_seconds is not None]
+    median_res = float(np.median(residuals)) if residuals else None
+    return ratio >= 0.7, ratio, median_res
+
+
+def alignment_from_head_tail_lock(
+    result: HeadTailLockResult,
+    *,
+    base_duration: float,
+    donor_duration: float,
+    base_path: Path | None = None,
+    donor_path: Path | None = None,
+) -> AlignmentDocument | None:
+    """Build a production alignment document from an accepted strategy-0 result."""
+    if not result.accepted or result.speed is None or result.offset_seconds is None:
+        return None
+    segments = list(result.keep_segments)
+    if not segments:
+        return None
+    unrelated = [
+        TimelineInterval(
+            start=max(0.0, a),
+            end=min(donor_duration, b),
+            timeline="donor",
+            reason="head_tail_surplus",
+        )
+        for a, b in result.surplus_donor
+        if b > a
+    ]
+    if result.start is not None and result.start.donor_time > 1.0:
+        unrelated.insert(
+            0,
+            TimelineInterval(
+                start=0.0,
+                end=float(result.start.donor_time),
+                timeline="donor",
+                reason="head_tail_donor_head",
+            ),
+        )
+    missing = [
+        TimelineInterval(
+            start=max(0.0, a),
+            end=min(base_duration, b),
+            timeline="base",
+            reason="head_tail_missing",
+        )
+        for a, b in result.missing_base
+        if b > a
+    ]
+    strategy = (
+        SyncStrategyLevel.PIECEWISE
+        if len(segments) > 1 or unrelated or missing
+        else SyncStrategyLevel.CONSTANT_SPEED
+    )
+    notes = [
+        "Strategy-0 head/tail lock accepted; dense curve-walk skipped.",
+        *result.notes,
+        "Fine-warp remains required after reconstruct.",
+    ]
+    return AlignmentDocument(
+        base_path=base_path,
+        donor_path=donor_path,
+        strategy=strategy,
+        confidence=min(1.0, max(0.55, float(result.probe_ok_ratio))),
+        global_offset_seconds=float(result.offset_seconds),
+        global_speed=float(result.speed),
+        segments=segments,
+        missing_base_intervals=missing,
+        unrelated_donor_intervals=unrelated,
+        notes=notes,
+        evidence={
+            "head_tail_lock": 1,
+            "head_tail_status": result.status,
+            "head_tail_probe_ok_ratio": float(result.probe_ok_ratio),
+            "head_tail_surplus_spans": len(result.surplus_donor),
+            "head_tail_missing_spans": len(result.missing_base),
+        },
+    )
+
+
+def evaluate_head_tail_lock_from_report(report: object) -> HeadTailLockResult:
+    """Run strategy-0 against a visual match report."""
+    from jarvis_media_processor.video.models import VisualMatchReport
+
+    if not isinstance(report, VisualMatchReport):
+        raise TypeError("report must be a VisualMatchReport")
+    period = float(report.params.get("activity_sample_period", 1.0) or 1.0)
+    base_env = None
+    donor_env = None
+    if report.base_activity_times and report.donor_activity_times:
+        base_env = ActivityEnvelope(
+            times=np.asarray(report.base_activity_times, dtype=np.float64),
+            values=np.asarray(report.base_activity_values, dtype=np.float64),
+            sample_period=period,
+        )
+        donor_env = ActivityEnvelope(
+            times=np.asarray(report.donor_activity_times, dtype=np.float64),
+            values=np.asarray(report.donor_activity_values, dtype=np.float64),
+            sample_period=period,
+        )
+    return evaluate_head_tail_lock_alignment(
+        report.base_frames,
+        report.donor_frames,
+        base_activity=base_env,
+        donor_activity=donor_env,
     )
 
 

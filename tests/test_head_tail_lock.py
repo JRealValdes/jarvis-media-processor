@@ -8,9 +8,11 @@ import numpy as np
 
 from jarvis_media_processor.alignment.head_tail_lock import (
     ContentLock,
+    alignment_from_head_tail_lock,
     evaluate_head_tail_lock_alignment,
     find_head_lock,
     find_tail_lock,
+    trailing_credits_seconds,
     two_point_map,
 )
 from jarvis_media_processor.video.models import SampledFrame
@@ -149,3 +151,101 @@ def test_recut_title_is_rejected() -> None:
     assert result.status in {"rejected", "missing_lock", "linear_with_cuts"}
     if result.status == "linear_with_cuts":
         assert result.probe_ok_ratio < 0.7
+
+
+def _append_credits(
+    frames: list[SampledFrame],
+    *,
+    seconds: int,
+    role: str,
+    hash_value: str = "f0f0f0f0f0f0f0f0",
+) -> list[SampledFrame]:
+    start = int(frames[-1].time_seconds) + 1
+    extra = _frames(
+        [float(t) for t in range(start, start + seconds)],
+        [hash_value] * seconds,
+        role=role,
+    )
+    return [*frames, *extra]
+
+
+def test_trailing_credits_are_detected() -> None:
+    base, _donor = _linear_pair(base_duration=180)
+    credited = _append_credits(base, seconds=80, role="base")
+    assert trailing_credits_seconds(credited) >= 48.0
+
+
+def test_tail_lock_skips_unshared_credits() -> None:
+    base, donor = _linear_pair(base_duration=220, donor_head=10)
+    base = _append_credits(base, seconds=150, role="base", hash_value="aaaaaaaaaaaaaaaa")
+    donor = _append_credits(donor, seconds=150, role="donor", hash_value="bbbbbbbbbbbbbbbb")
+    lock = find_tail_lock(base, donor, window_seconds=32.0, head_search_seconds=200.0)
+    result = evaluate_head_tail_lock_alignment(base, donor, window_seconds=32.0, probe_count=8)
+    assert lock is not None
+    assert lock.base_time < 220.0
+    assert result.end is not None
+    assert result.end.base_time < 230.0
+    assert result.status in {
+        "accepted_linear",
+        "accepted_linear_with_cuts",
+        "linear_with_cuts",
+    }
+
+
+def test_midroll_surplus_is_recovered() -> None:
+    base_times = [float(i) for i in range(300)]
+    base_hashes = [_hash_for(i) for i in range(300)]
+    donor_hashes = (
+        [_hash_for(i) for i in range(120)]
+        + [_hash_for(800 + i) for i in range(24)]
+        + [_hash_for(i) for i in range(120, 300)]
+    )
+    donor_times = [float(i) for i in range(len(donor_hashes))]
+    result = evaluate_head_tail_lock_alignment(
+        _frames(base_times, base_hashes, role="base"),
+        _frames(donor_times, donor_hashes, role="donor"),
+        window_seconds=32.0,
+        probe_count=8,
+    )
+    assert result.accepted
+    assert result.status == "accepted_linear_with_cuts"
+    assert result.surplus_donor
+    surplus_len = sum(b - a for a, b in result.surplus_donor)
+    assert 16.0 <= surplus_len <= 36.0
+    doc = alignment_from_head_tail_lock(
+        result, base_duration=299.0, donor_duration=float(len(donor_hashes) - 1)
+    )
+    assert doc is not None
+    assert len(doc.segments) >= 2
+    assert doc.evidence.get("head_tail_lock") == 1
+
+
+def test_missing_base_span_is_recovered() -> None:
+    # Base inserts 20s of unique picture that the donor never had.
+    base_hashes = (
+        [_hash_for(i) for i in range(120)]
+        + [_hash_for(900 + i) for i in range(20)]
+        + [_hash_for(i) for i in range(120, 280)]
+    )
+    donor_hashes = [_hash_for(i) for i in range(280)]
+    result = evaluate_head_tail_lock_alignment(
+        _frames([float(i) for i in range(len(base_hashes))], base_hashes, role="base"),
+        _frames([float(i) for i in range(len(donor_hashes))], donor_hashes, role="donor"),
+        window_seconds=32.0,
+        probe_count=8,
+    )
+    assert result.accepted
+    assert result.status == "accepted_linear_with_cuts"
+    assert result.missing_base
+    missing_len = sum(b - a for a, b in result.missing_base)
+    assert 12.0 <= missing_len <= 36.0
+
+
+def test_linear_accept_emits_alignment_document() -> None:
+    base, donor = _linear_pair(base_duration=200, donor_head=15)
+    result = evaluate_head_tail_lock_alignment(base, donor, window_seconds=32.0, probe_count=8)
+    doc = alignment_from_head_tail_lock(result, base_duration=214.0, donor_duration=214.0)
+    assert result.accepted
+    assert doc is not None
+    assert doc.segments
+    assert "Fine-warp remains required after reconstruct." in doc.notes
