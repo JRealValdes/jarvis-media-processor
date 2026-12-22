@@ -20,7 +20,8 @@ align → reconstruct → fine-warp → mux → [optimize if oversized]
 | **base** | Timeline authority: keeps video + already-synced audio (usually English track 0). |
 | **donor** | Source of the audio language/track to graft (e.g. Spanish). |
 | **envelope** | A **1-D time series** of “how much is happening” over time — not a media file. Visual **activity envelope** = per-second (or hop) change energy from frames; audio **energy/onset envelope** = RMS or onset flux from samples. Curve-walk and fine-warp consume envelopes, not raw MKVs. |
-| **landmark** | Sparse event used as an anchor (e.g. acoustic energy peak). Distinct from a dense envelope. |
+| **landmark** | Sparse event (e.g. acoustic energy peak). Distinct from a dense envelope. |
+| **head lock / tail lock** | Shared-content correspondence at the start or end of a title, used to test a cheap linear map. Distinct from regression fixture slugs `anchor-NN`. |
 | **pHash / frame sample** | Perceptual hash of a sampled video frame at time *t*; used for visual matches and walk frame-confirm. |
 | **match / TimePair** | Hypothesis `base_time ↔ donor_time` (from pHash and/or activity), with a weight. |
 | **surplus (donor)** | Donor span that does not belong on the base timeline (ads, extras) — usually silence after reconstruct. |

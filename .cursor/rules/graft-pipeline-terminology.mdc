@@ -15,6 +15,7 @@ Canonical detail: [docs/graft-pipeline.md](../../docs/graft-pipeline.md).
 - **skeleton** — media-free CI fixture (`skeleton.json` / `walk.json`)
 - **surplus / missing** — unrelated donor spans / uncovered base spans from curve-walk
 - **perception** — ffmpeg/pHash/audio analysis that needs real media
+- **head lock / tail lock** — shared-content correspondence at the start or end of a title; distinct from regression slugs `anchor-NN`
 
 ## Pipeline (deliverables between stages)
 
