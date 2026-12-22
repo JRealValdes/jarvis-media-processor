@@ -47,3 +47,31 @@ def test_head_tail_lock_catalog_replay_is_consistent(slug: str) -> None:
     golden_speed = golden_speeds[len(golden_speeds) // 2]
     assert result.speed == pytest.approx(golden_speed, abs=0.015)
     assert result.probe_ok_ratio >= 0.7
+    assert result.offset_seconds is not None
+
+    def _map(segments: list, base_t: float) -> float | None:
+        for seg in segments:
+            if seg.base_start - 1e-6 <= base_t <= seg.base_end + 1e-6:
+                return float(seg.speed) * base_t + float(seg.offset_seconds)
+        return None
+
+    # Listen-OK recipes are the reference, not walk surplus/missing labels.
+    residuals: list[float] = []
+    golden = list(skeleton.expected_segments)
+    cheap = list(result.keep_segments)
+    t = golden[0].base_start
+    t_end = golden[-1].base_end
+    while t <= t_end + 1e-9:
+        golden_donor = _map(golden, t)
+        if golden_donor is not None:
+            if cheap:
+                cheap_donor = _map(cheap, t)
+            else:
+                cheap_donor = float(result.speed) * t + float(result.offset_seconds)
+            if cheap_donor is not None:
+                residuals.append(abs(cheap_donor - golden_donor))
+        t += 5.0
+    assert residuals
+    residuals.sort()
+    p90 = residuals[min(len(residuals) - 1, int(round(0.9 * (len(residuals) - 1))))]
+    assert p90 <= 2.0

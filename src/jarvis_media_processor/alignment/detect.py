@@ -51,7 +51,7 @@ from jarvis_media_processor.alignment.unrelated import (
 from jarvis_media_processor.audio import analyze_media_audio, analyze_wav_file
 from jarvis_media_processor.audio.models import AcousticLandmark, AudioAnalysisArtifact
 from jarvis_media_processor.config import Settings, get_settings
-from jarvis_media_processor.video import match_media_visuals
+from jarvis_media_processor.video import match_perceived_visuals, perceive_media_visuals
 from jarvis_media_processor.video.activity import ActivityEnvelope
 from jarvis_media_processor.video.confirm import make_frame_confirmer
 from jarvis_media_processor.video.models import FrameCorrespondence, VisualMatchReport
@@ -548,7 +548,8 @@ def detect_alignment(
     strategy0_notes: list[str] = []
     if use_video:
         try:
-            report = match_media_visuals(base, donor, work / "visual", settings=cfg)
+            visual_dir = work / "visual"
+            report = perceive_media_visuals(base, donor, visual_dir, settings=cfg)
             visual_matches = report.matches
             if report.base_frames and report.donor_frames:
                 lock = evaluate_head_tail_lock_from_report(report)
@@ -560,9 +561,7 @@ def detect_alignment(
                     donor_path=donor.resolve(),
                 )
                 if cheap is not None:
-                    if cfg.alignment_audio_refine_window_seconds and (
-                        visual_matches or report.base_frames
-                    ):
+                    if cfg.alignment_audio_refine_window_seconds and report.base_frames:
                         cheap, refinement = refine_alignment_audio_offset(
                             cheap,
                             base_audio,
@@ -578,7 +577,8 @@ def detect_alignment(
                             )
                     out = work / "alignment.json"
                     cheap.notes = list(cheap.notes) + [
-                        "Post-export audit remains required after mux."
+                        "Dense visual matching skipped after strategy-0 accept.",
+                        "Post-export audit remains required after mux.",
                     ]
                     out.write_text(cheap.model_dump_json(indent=2) + "\n", encoding="utf-8")
                     logger.info(
@@ -592,6 +592,8 @@ def detect_alignment(
                     f"Strategy-0 head/tail lock fallback ({lock.status}).",
                     *lock.notes,
                 ]
+            report = match_perceived_visuals(report, visual_dir, settings=cfg)
+            visual_matches = report.matches
             (
                 activity_pairs,
                 activity_sync,

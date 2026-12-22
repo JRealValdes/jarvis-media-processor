@@ -16,7 +16,7 @@ A complete extract writes `extract_manifest.json` under the frame dir. On retry,
 
 | Aspect | Notes |
 |--------|--------|
-| Cost | Dominated by FFmpeg decode + on-disk samples. Downscale + JPEG cut I/O vs native 4K PNG. At 1 fps, a 2h film ≈ 7200 frames/side. Raise interval (lower fps) for coarse passes. |
+| Cost | Dominated by FFmpeg decode + on-disk samples. Downscale + JPEG cut I/O vs native 4K PNG. At 1 fps, a 2h film ≈ 7200 frames/side. Align runs strategy-0 on frames/envelopes first and skips dense matching when the cheap lock accepts. Lower fps is not a safe substitute for that first pass: catalog locks degrade below 1 fps. |
 | Strengths | Cheap, deterministic, decent under mild scale/letterbox/compression. |
 | Limits | Channel logos / burned-in overlays / heavy color grading can inflate distances. Cropping bars helps AR differences; logos are **not** magically ignored yet (optional ROI later). |
 | Next | Fuse with acoustic landmarks in #6; no heavy embeddings unless pHash proves insufficient on real pairs. |

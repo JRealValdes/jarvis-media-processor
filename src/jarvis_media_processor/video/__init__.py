@@ -8,7 +8,11 @@ from jarvis_media_processor.video.activity import (
     build_fused_activity_envelope,
     build_structural_activity_envelope,
 )
-from jarvis_media_processor.video.analyze import match_media_visuals
+from jarvis_media_processor.video.analyze import (
+    match_media_visuals,
+    match_perceived_visuals,
+    perceive_media_visuals,
+)
 from jarvis_media_processor.video.confirm import (
     frame_distance_at,
     frames_match_at,
@@ -58,6 +62,8 @@ __all__ = [
     "match_frames",
     "match_frames_two_phase",
     "match_media_visuals",
+    "match_perceived_visuals",
+    "perceive_media_visuals",
     "nearest_frame",
     "normalize_frame",
     "phash_distance",

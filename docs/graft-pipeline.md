@@ -57,11 +57,11 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 
 | Step | Role | Deliverable |
 |------|------|-------------|
-| Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
 | Head/tail lock (strategy-0) | Cheap shared-content head and tail locks, linear map, interior probes, optional surplus/missing recovery | Accept a coarse recipe, or fall back |
+| Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
 | Activity sync / chunking | Coarse speed/offset from activity envelopes | Pairs + optional `activity_sync.json` |
 
-If strategy-0 accepts, curve-walk is skipped. Fine-warp and post-export audit still run.
+Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp and post-export audit still run.
 
 ### 3. Curve-walk (structure on the donor/base)
 
@@ -127,6 +127,7 @@ See also [docs/fine-warp.md](fine-warp.md).
 | Your wording | Official stage |
 |--------------|----------------|
 | Video → visual & audio landmarks | **1 Perception** (plus activity envelopes and pHashes — denser than landmarks alone) |
+| Head/tail lock shortcut | **Strategy-0** after perception; dense match + curve-walk only on fallback |
 | Curve-walk surplus/missing | **3 Curve-walk** |
 | Coarse cut/adjust from that | **4 Estimate** (recipe), then **5 Reconstruct** applies it |
 | Fine study by audio landmarks | Light **audio refine** inside align; the big residual pass is **6 Fine-warp** (onset envelopes, not landmark snap) |
