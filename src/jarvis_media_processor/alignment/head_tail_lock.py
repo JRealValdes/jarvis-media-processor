@@ -1262,11 +1262,31 @@ def alignment_from_head_tail_lock(
     donor_duration: float,
     base_path: Path | None = None,
     donor_path: Path | None = None,
+    force: bool = False,
 ) -> AlignmentDocument | None:
-    """Build a production alignment document from an accepted strategy-0 result."""
-    if not result.accepted or result.speed is None or result.offset_seconds is None:
+    """Build a production alignment document from a strategy-0 result.
+
+    By default only accepted locks emit a recipe. ``force=True`` keeps the
+    head/tail linear map even when accept/reject would normally fall back,
+    as long as speed and offset are available.
+    """
+    if result.speed is None or result.offset_seconds is None:
+        return None
+    if not result.accepted and not force:
         return None
     segments = list(result.keep_segments)
+    if not segments:
+        segments = _keeps_from_linear_cuts(
+            start_base=0.0,
+            end_base=float(base_duration),
+            start_donor=max(0.0, float(result.offset_seconds)),
+            speed=float(result.speed),
+            offset=float(result.offset_seconds),
+            surplus=list(result.surplus_donor),
+            missing=list(result.missing_base),
+            donor_end=float(donor_duration),
+            confidence=max(0.55, float(result.probe_ok_ratio)),
+        )
     if not segments:
         return None
     unrelated = [
@@ -1305,10 +1325,19 @@ def alignment_from_head_tail_lock(
         else SyncStrategyLevel.CONSTANT_SPEED
     )
     notes = [
-        "Strategy-0 head/tail lock accepted; dense curve-walk skipped.",
+        (
+            "Strategy-0 head/tail lock forced; dense curve-walk skipped."
+            if force and not result.accepted
+            else "Strategy-0 head/tail lock accepted; dense curve-walk skipped."
+        ),
         *result.notes,
         "Fine-warp remains required after reconstruct.",
     ]
+    if force and not result.accepted:
+        notes.insert(
+            1,
+            f"Forced despite strategy-0 status {result.status}.",
+        )
     return AlignmentDocument(
         base_path=base_path,
         donor_path=donor_path,
@@ -1322,6 +1351,7 @@ def alignment_from_head_tail_lock(
         notes=notes,
         evidence={
             "head_tail_lock": 1,
+            "head_tail_forced": int(bool(force and not result.accepted)),
             "head_tail_status": result.status,
             "head_tail_probe_ok_ratio": float(result.probe_ok_ratio),
             "head_tail_surplus_spans": len(result.surplus_donor),

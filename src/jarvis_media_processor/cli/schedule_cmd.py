@@ -76,6 +76,16 @@ def schedule_plan(
         bool,
         typer.Option("--no-video", help="Skip visual matching during align."),
     ] = False,
+    force_head_tail_lock: Annotated[
+        bool,
+        typer.Option(
+            "--force-head-tail-lock",
+            help=(
+                "Force the head/tail (start/end) lock recipe even when strategy-0 "
+                "would fall back. Experimental listen check."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -88,6 +98,7 @@ def schedule_plan(
             output_dir=output_dir,
             retry=retry,
             use_video=not no_video,
+            force_head_tail_lock=force_head_tail_lock,
             fine_warp=not skip_fine_warp,
         )
     except (OSError, ValueError) as exc:
@@ -144,6 +155,16 @@ def schedule_tick(
         bool,
         typer.Option("--no-video", help="Skip visual matching during align."),
     ] = False,
+    force_head_tail_lock: Annotated[
+        bool,
+        typer.Option(
+            "--force-head-tail-lock",
+            help=(
+                "Force the head/tail (start/end) lock recipe even when strategy-0 "
+                "would fall back. Experimental listen check."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -162,6 +183,7 @@ def schedule_tick(
             retry=retry,
             dry_run=dry_run,
             use_video=not no_video,
+            force_head_tail_lock=force_head_tail_lock,
             fine_warp=not skip_fine_warp,
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,
@@ -228,6 +250,16 @@ def schedule_loop(
         bool,
         typer.Option("--no-video", help="Skip visual matching during align."),
     ] = False,
+    force_head_tail_lock: Annotated[
+        bool,
+        typer.Option(
+            "--force-head-tail-lock",
+            help=(
+                "Force the head/tail (start/end) lock recipe even when strategy-0 "
+                "would fall back. Experimental listen check."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -248,6 +280,7 @@ def schedule_loop(
             retry=retry,
             dry_run=dry_run,
             use_video=not no_video,
+            force_head_tail_lock=force_head_tail_lock,
             fine_warp=not skip_fine_warp,
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,

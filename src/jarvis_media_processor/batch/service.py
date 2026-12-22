@@ -34,6 +34,7 @@ def classify_pair(
     retry: bool = False,
     use_video: bool = True,
     fine_warp: bool = True,
+    force_head_tail_lock: bool = False,
 ) -> tuple[PairDisposition, str, JobRecord | None]:
     """Decide run / skip / retry for one pair against the job store.
 
@@ -46,6 +47,7 @@ def classify_pair(
         pair.output_path,
         use_video=use_video,
         fine_warp=fine_warp,
+        force_head_tail_lock=force_head_tail_lock,
     )
     existing = store.find_by_idempotency_key(key)
     if existing is None:
@@ -104,6 +106,7 @@ def run_batch(
     retry: bool = False,
     dry_run: bool = False,
     use_video: bool = True,
+    force_head_tail_lock: bool = False,
     fine_warp: bool = True,
     donor_language: str = "spa",
     donor_title: str = "Spanish (reconstructed)",
@@ -157,6 +160,7 @@ def run_batch(
             retry=retry,
             use_video=use_video,
             fine_warp=fine_warp,
+            force_head_tail_lock=force_head_tail_lock,
         )
 
         if disposition in {
@@ -208,6 +212,7 @@ def run_batch(
                 pair.donor_path,
                 pair.output_path,
                 use_video=use_video,
+                force_head_tail_lock=force_head_tail_lock,
                 fine_warp=fine_warp,
                 donor_language=donor_language,
                 donor_title=donor_title,

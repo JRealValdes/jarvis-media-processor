@@ -278,3 +278,74 @@ def test_detect_alignment_matches_only_after_strategy0_fallback(
 
     match_dense.assert_called_once()
     assert doc.notes[0].startswith("Strategy-0 head/tail lock fallback")
+
+
+def test_detect_alignment_force_head_tail_lock_skips_dense_on_reject(
+    tmp_path: Path,
+) -> None:
+    base_media = tmp_path / "base.mkv"
+    donor_media = tmp_path / "donor.mkv"
+    base_media.write_bytes(b"fake")
+    donor_media.write_bytes(b"fake")
+    work = tmp_path / "align"
+    frames = _fake_extract(base_media, tmp_path / "frames", role="base")
+    report = VisualMatchReport(
+        base_path=base_media,
+        donor_path=donor_media,
+        base_frames=frames,
+        donor_frames=frames,
+        matches=[],
+        params={"activity_sample_period": 1.0, "match_method": "perception_only"},
+    )
+    lock = HeadTailLockResult(
+        start=None,
+        end=None,
+        speed=1.0,
+        offset_seconds=0.0,
+        accepted=False,
+        status="rejected",
+    )
+    forced_doc = _cheap_alignment()
+    forced_doc.notes = [
+        "Strategy-0 head/tail lock forced; dense curve-walk skipped.",
+        "Forced despite strategy-0 status rejected.",
+    ]
+    forced_doc.evidence = {"head_tail_lock": 1, "head_tail_forced": 1}
+
+    with (
+        patch(
+            "jarvis_media_processor.alignment.detect.analyze_media_audio",
+            side_effect=[_audio(base_media, role="base"), _audio(donor_media, role="donor")],
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.perceive_media_visuals",
+            return_value=report,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_head_tail_lock_from_report",
+            return_value=lock,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.alignment_from_head_tail_lock",
+            return_value=forced_doc,
+        ) as build_doc,
+        patch(
+            "jarvis_media_processor.alignment.detect.match_perceived_visuals"
+        ) as match_dense,
+        patch(
+            "jarvis_media_processor.alignment.detect.refine_alignment_audio_offset",
+            side_effect=lambda doc, *args, **kwargs: (doc, type("R", (), {"applied": False})()),
+        ),
+    ):
+        doc = detect_alignment(
+            base_media,
+            donor_media,
+            work,
+            settings=Settings(_env_file=None),
+            force_head_tail_lock=True,
+        )
+
+    match_dense.assert_not_called()
+    assert build_doc.call_args.kwargs.get("force") is True
+    assert doc.evidence.get("head_tail_forced") == 1
+    assert any("forced head/tail lock" in note for note in doc.notes)

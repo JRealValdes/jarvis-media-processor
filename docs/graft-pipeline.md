@@ -63,6 +63,8 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 
 Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp and post-export audit still run.
 
+Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `--force-head-tail-lock` to emit the head/tail (start/end) recipe even when strategy-0 would fall back. If no usable map can be built, the command fails instead of silently using the dense pipeline.
+
 ### 3. Curve-walk (structure on the donor/base)
 
 Walks **visual activity envelopes** (optionally confirmed with pHash frames).

@@ -501,6 +501,7 @@ def detect_alignment(
     base_audio_stream_index: int | None = None,
     donor_match_stream_index: int | None = None,
     same_language_audio: bool = False,
+    force_head_tail_lock: bool = False,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
 
@@ -514,11 +515,15 @@ def detect_alignment(
         donor_match_stream_index: Optional donor audio stream for match analysis
             (may differ from the graft/reconstruct stream).
         same_language_audio: When True, do not downweight audio landmarks vs visual.
+        force_head_tail_lock: If True, emit the head/tail (start/end) lock recipe
+            even when strategy-0 would fall back, provided a map can be built.
 
     Returns:
         ``AlignmentDocument`` written under ``workspace``.
     """
     cfg = settings or get_settings()
+    if force_head_tail_lock and not use_video:
+        raise RuntimeError("force_head_tail_lock requires visual perception")
     base = Path(base_path)
     donor = Path(donor_path)
     work = Path(workspace)
@@ -559,7 +564,13 @@ def detect_alignment(
                     donor_duration=float(donor_audio.duration_seconds),
                     base_path=base.resolve(),
                     donor_path=donor.resolve(),
+                    force=force_head_tail_lock,
                 )
+                if cheap is None and force_head_tail_lock:
+                    raise RuntimeError(
+                        "Forced head/tail lock could not build a recipe "
+                        f"({lock.status})."
+                    )
                 if cheap is not None:
                     if cfg.alignment_audio_refine_window_seconds and report.base_frames:
                         cheap, refinement = refine_alignment_audio_offset(
@@ -576,8 +587,13 @@ def detect_alignment(
                                 refinement.score,
                             )
                     out = work / "alignment.json"
+                    skip_note = (
+                        "Dense visual matching skipped after forced head/tail lock."
+                        if force_head_tail_lock and not lock.accepted
+                        else "Dense visual matching skipped after strategy-0 accept."
+                    )
                     cheap.notes = list(cheap.notes) + [
-                        "Dense visual matching skipped after strategy-0 accept.",
+                        skip_note,
                         "Post-export audit remains required after mux.",
                     ]
                     out.write_text(cheap.model_dump_json(indent=2) + "\n", encoding="utf-8")
@@ -592,6 +608,10 @@ def detect_alignment(
                     f"Strategy-0 head/tail lock fallback ({lock.status}).",
                     *lock.notes,
                 ]
+            elif force_head_tail_lock:
+                raise RuntimeError(
+                    "Forced head/tail lock needs sampled base and donor frames."
+                )
             report = match_perceived_visuals(report, visual_dir, settings=cfg)
             visual_matches = report.matches
             (
@@ -635,6 +655,8 @@ def detect_alignment(
                     encoding="utf-8",
                 )
         except Exception as exc:  # noqa: BLE001 - video is optional evidence
+            if force_head_tail_lock:
+                raise
             logger.warning("Visual matching skipped: %s", exc)
 
     doc = detect_alignment_from_artifacts(

@@ -109,10 +109,14 @@ def test_default_idempotency_key_stable(tmp_path: Path) -> None:
         donor_match_language="eng",
         donor_audio_language="spa",
     )
+    k6 = default_idempotency_key(
+        a, b, o, use_video=True, fine_warp=True, force_head_tail_lock=True
+    )
     assert k1 == k2
     assert k1 != k3
     assert k1 != k4
     assert k1 != k5
+    assert k1 != k6
 
 
 def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

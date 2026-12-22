@@ -50,6 +50,7 @@ class JobParams(BaseModel):
     donor_path: Path
     output_path: Path
     use_video: bool = True
+    force_head_tail_lock: bool = False
     fine_warp: bool = True
     optimize_after_mux: bool | None = None
     donor_language: str = "spa"

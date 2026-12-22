@@ -8,6 +8,7 @@ import numpy as np
 
 from jarvis_media_processor.alignment.head_tail_lock import (
     ContentLock,
+    HeadTailLockResult,
     alignment_from_head_tail_lock,
     evaluate_head_tail_lock_alignment,
     find_head_lock,
@@ -249,3 +250,44 @@ def test_linear_accept_emits_alignment_document() -> None:
     assert doc is not None
     assert doc.segments
     assert "Fine-warp remains required after reconstruct." in doc.notes
+
+
+def test_rejected_lock_emits_recipe_only_when_forced() -> None:
+    result = HeadTailLockResult(
+        start=ContentLock(
+            base_time=10.0,
+            donor_time=12.0,
+            speed=1.0,
+            mean_distance=4.0,
+            runner_up_distance=20.0,
+            unique=False,
+            bidirectional_ok=True,
+            window_seconds=24.0,
+        ),
+        end=ContentLock(
+            base_time=190.0,
+            donor_time=192.0,
+            speed=1.0,
+            mean_distance=4.0,
+            runner_up_distance=20.0,
+            unique=False,
+            bidirectional_ok=True,
+            window_seconds=24.0,
+        ),
+        speed=1.0,
+        offset_seconds=2.0,
+        accepted=False,
+        status="linear_with_cuts",
+        probe_ok_ratio=0.6,
+    )
+    assert (
+        alignment_from_head_tail_lock(result, base_duration=200.0, donor_duration=202.0)
+        is None
+    )
+    forced = alignment_from_head_tail_lock(
+        result, base_duration=200.0, donor_duration=202.0, force=True
+    )
+    assert forced is not None
+    assert forced.segments
+    assert forced.evidence.get("head_tail_forced") == 1
+    assert any("Forced despite strategy-0 status linear_with_cuts" in n for n in forced.notes)
