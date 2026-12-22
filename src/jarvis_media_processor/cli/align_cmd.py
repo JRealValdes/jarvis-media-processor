@@ -66,6 +66,16 @@ def align_command(
             ),
         ),
     ] = False,
+    force_head_tail_lock: Annotated[
+        bool,
+        typer.Option(
+            "--force-head-tail-lock",
+            help=(
+                "Force the head/tail (start/end) lock recipe even when strategy-0 "
+                "would fall back. Experimental listen check."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Detect escalating temporal alignment between base and donor."""
     from jarvis_media_processor.media import (
@@ -117,6 +127,7 @@ def align_command(
             base_audio_stream_index=base_idx,
             donor_match_stream_index=donor_idx,
             same_language_audio=same_language,
+            force_head_tail_lock=force_head_tail_lock,
         )
     except MediaFileNotFoundError as exc:
         typer.echo(str(exc), err=True)

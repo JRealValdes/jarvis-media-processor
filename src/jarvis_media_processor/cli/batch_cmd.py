@@ -88,6 +88,16 @@ def batch_run(
         bool,
         typer.Option("--no-video", help="Skip visual matching during align."),
     ] = False,
+    force_head_tail_lock: Annotated[
+        bool,
+        typer.Option(
+            "--force-head-tail-lock",
+            help=(
+                "Force the head/tail (start/end) lock recipe even when strategy-0 "
+                "would fall back. Experimental listen check."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux reconstructed WAV without fine-warp."),
@@ -117,6 +127,7 @@ def batch_run(
             retry=retry,
             dry_run=dry_run,
             use_video=not no_video,
+            force_head_tail_lock=force_head_tail_lock,
             fine_warp=not skip_fine_warp,
             donor_language=donor_language,
             donor_title=donor_title,

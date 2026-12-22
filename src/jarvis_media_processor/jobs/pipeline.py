@@ -173,6 +173,7 @@ def run_graft_pipeline(
             align_dir,
             settings=cfg,
             use_video=params.use_video,
+            force_head_tail_lock=params.force_head_tail_lock,
             base_audio_stream_index=base_audio_idx,
             donor_match_stream_index=donor_match_idx,
             same_language_audio=same_language,
@@ -384,6 +385,7 @@ def default_idempotency_key(
     *,
     use_video: bool,
     fine_warp: bool,
+    force_head_tail_lock: bool = False,
     optimize_after_mux: bool | None = None,
     base_audio_language: str | None = None,
     base_audio_stream: int | None = None,
@@ -405,4 +407,6 @@ def default_idempotency_key(
         f"donor_match={donor_match_language or ''}:{donor_match_stream!s}",
         f"donor_graft={donor_audio_language or ''}:{donor_audio_stream!s}",
     ]
+    if force_head_tail_lock:
+        parts.append("force_head_tail=1")
     return "|".join(parts)

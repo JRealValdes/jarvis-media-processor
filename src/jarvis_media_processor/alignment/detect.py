@@ -14,8 +14,8 @@ from jarvis_media_processor.alignment.activity_sync import (
     activity_time_pairs,
     estimate_speed_offset_activity,
 )
-from jarvis_media_processor.alignment.curve_walk import CurveLock
 from jarvis_media_processor.alignment.audio_refine import refine_alignment_audio_offset
+from jarvis_media_processor.alignment.curve_walk import CurveLock
 from jarvis_media_processor.alignment.estimate import (
     ChunkTimingHint,
     bridge_missing_base_gaps,
@@ -33,11 +33,15 @@ from jarvis_media_processor.alignment.evidence import (
     merge_evidence,
     visual_time_pairs,
 )
+from jarvis_media_processor.alignment.head_tail_lock import (
+    alignment_from_head_tail_lock,
+    evaluate_head_tail_lock_from_report,
+)
+from jarvis_media_processor.alignment.models import AlignmentDocument, TimelineInterval
 from jarvis_media_processor.alignment.same_language_audio import (
     build_same_language_audio_pairs,
     refine_same_language_constant_speed,
 )
-from jarvis_media_processor.alignment.models import AlignmentDocument, TimelineInterval
 from jarvis_media_processor.alignment.unrelated import (
     apply_unrelated_to_document,
     complementary_donor_intervals,
@@ -47,7 +51,7 @@ from jarvis_media_processor.alignment.unrelated import (
 from jarvis_media_processor.audio import analyze_media_audio, analyze_wav_file
 from jarvis_media_processor.audio.models import AcousticLandmark, AudioAnalysisArtifact
 from jarvis_media_processor.config import Settings, get_settings
-from jarvis_media_processor.video import match_media_visuals
+from jarvis_media_processor.video import match_perceived_visuals, perceive_media_visuals
 from jarvis_media_processor.video.activity import ActivityEnvelope
 from jarvis_media_processor.video.confirm import make_frame_confirmer
 from jarvis_media_processor.video.models import FrameCorrespondence, VisualMatchReport
@@ -71,11 +75,7 @@ def _lock_for_donor_chunk(
     """
     if not locks:
         return None
-    inside = [
-        lock
-        for lock in locks
-        if start - 1e-6 <= lock.donor_time <= end + 1e-6
-    ]
+    inside = [lock for lock in locks if start - 1e-6 <= lock.donor_time <= end + 1e-6]
     if inside:
         return min(
             inside,
@@ -199,9 +199,7 @@ def detect_alignment_from_artifacts(
             speed_min=speed_min,
             speed_max=speed_max,
             donor_exclude=excluded or None,
-            timing_hints=_timing_hints_from_locks(
-                walk_locks, min_score=activity_pair_min_score
-            ),
+            timing_hints=_timing_hints_from_locks(walk_locks, min_score=activity_pair_min_score),
         )
     else:
         # Same-language constrained landmarks are noisier than visual locks; a
@@ -298,9 +296,7 @@ def detect_alignment_from_artifacts(
         evidence["sanitized_segment_notes"] = len(sanitize_notes)
         doc.evidence = evidence
         for note in sanitize_notes:
-            if note.startswith(
-                ("Dropped ", "Resolved ", "Removed ", "Skipped donor-rewind")
-            ):
+            if note.startswith(("Dropped ", "Resolved ", "Removed ", "Skipped donor-rewind")):
                 logger.info("%s", note)
 
     # Donor-continuous base seams: slow both neighbors by one common factor.
@@ -315,9 +311,7 @@ def detect_alignment_from_artifacts(
         seam_closed = 0
     else:
         closed_segments, seam_notes = close_donor_continuous_seams(doc.segments)
-        seam_closed = sum(
-            1 for n in seam_notes if n.startswith("Closed donor-continuous seam")
-        )
+        seam_closed = sum(1 for n in seam_notes if n.startswith("Closed donor-continuous seam"))
         if seam_closed:
             doc.segments = closed_segments
             doc.notes = list(doc.notes) + seam_notes
@@ -341,11 +335,7 @@ def detect_alignment_from_artifacts(
             unrelated_kept,
             missing_base=missing_kept or None,
         )
-    elif (
-        (bridges or missing_bridges or seam_closed)
-        and not unrelated_kept
-        and not missing_kept
-    ):
+    elif (bridges or missing_bridges or seam_closed) and not unrelated_kept and not missing_kept:
         # All structural edits recovered — clear empty lists on the doc.
         doc.unrelated_donor_intervals = []
         doc.missing_base_intervals = []
@@ -511,6 +501,7 @@ def detect_alignment(
     base_audio_stream_index: int | None = None,
     donor_match_stream_index: int | None = None,
     same_language_audio: bool = False,
+    force_head_tail_lock: bool = False,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
 
@@ -524,11 +515,15 @@ def detect_alignment(
         donor_match_stream_index: Optional donor audio stream for match analysis
             (may differ from the graft/reconstruct stream).
         same_language_audio: When True, do not downweight audio landmarks vs visual.
+        force_head_tail_lock: If True, emit the head/tail (start/end) lock recipe
+            even when strategy-0 would fall back, provided a map can be built.
 
     Returns:
         ``AlignmentDocument`` written under ``workspace``.
     """
     cfg = settings or get_settings()
+    if force_head_tail_lock and not use_video:
+        raise RuntimeError("force_head_tail_lock requires visual perception")
     base = Path(base_path)
     donor = Path(donor_path)
     work = Path(workspace)
@@ -555,9 +550,69 @@ def detect_alignment(
     missing_base: list[TimelineInterval] = []
     walk_locks: list[CurveLock] = []
     walk_notes: list[str] = []
+    strategy0_notes: list[str] = []
     if use_video:
         try:
-            report = match_media_visuals(base, donor, work / "visual", settings=cfg)
+            visual_dir = work / "visual"
+            report = perceive_media_visuals(base, donor, visual_dir, settings=cfg)
+            visual_matches = report.matches
+            if report.base_frames and report.donor_frames:
+                lock = evaluate_head_tail_lock_from_report(report)
+                cheap = alignment_from_head_tail_lock(
+                    lock,
+                    base_duration=float(base_audio.duration_seconds),
+                    donor_duration=float(donor_audio.duration_seconds),
+                    base_path=base.resolve(),
+                    donor_path=donor.resolve(),
+                    force=force_head_tail_lock,
+                )
+                if cheap is None and force_head_tail_lock:
+                    raise RuntimeError(
+                        "Forced head/tail lock could not build a recipe "
+                        f"({lock.status})."
+                    )
+                if cheap is not None:
+                    if cfg.alignment_audio_refine_window_seconds and report.base_frames:
+                        cheap, refinement = refine_alignment_audio_offset(
+                            cheap,
+                            base_audio,
+                            donor_audio,
+                            window_seconds=cfg.alignment_audio_refine_window_seconds,
+                            min_score=cfg.alignment_audio_refine_min_score,
+                        )
+                        if refinement.applied:
+                            logger.info(
+                                "Audio fine-offset Δ=%+.3fs score=%.3f",
+                                refinement.delta_seconds,
+                                refinement.score,
+                            )
+                    out = work / "alignment.json"
+                    skip_note = (
+                        "Dense visual matching skipped after forced head/tail lock."
+                        if force_head_tail_lock and not lock.accepted
+                        else "Dense visual matching skipped after strategy-0 accept."
+                    )
+                    cheap.notes = list(cheap.notes) + [
+                        skip_note,
+                        "Post-export audit remains required after mux.",
+                    ]
+                    out.write_text(cheap.model_dump_json(indent=2) + "\n", encoding="utf-8")
+                    logger.info(
+                        "Alignment strategy-0 %s confidence=%.2f -> %s",
+                        lock.status,
+                        cheap.confidence,
+                        out,
+                    )
+                    return cheap
+                strategy0_notes = [
+                    f"Strategy-0 head/tail lock fallback ({lock.status}).",
+                    *lock.notes,
+                ]
+            elif force_head_tail_lock:
+                raise RuntimeError(
+                    "Forced head/tail lock needs sampled base and donor frames."
+                )
+            report = match_perceived_visuals(report, visual_dir, settings=cfg)
             visual_matches = report.matches
             (
                 activity_pairs,
@@ -600,6 +655,8 @@ def detect_alignment(
                     encoding="utf-8",
                 )
         except Exception as exc:  # noqa: BLE001 - video is optional evidence
+            if force_head_tail_lock:
+                raise
             logger.warning("Visual matching skipped: %s", exc)
 
     doc = detect_alignment_from_artifacts(
@@ -625,6 +682,11 @@ def detect_alignment(
         refine_audio_offset=bool(visual_matches or activity_pairs),
         activity_pair_min_score=cfg.alignment_activity_pair_min_score,
     )
+    if strategy0_notes:
+        doc.notes = strategy0_notes + list(doc.notes)
+        evidence = dict(doc.evidence)
+        evidence["head_tail_lock"] = 0
+        doc.evidence = evidence
     if walk_notes:
         # Keep decision trail on the alignment doc (also in activity_sync.json).
         decision_notes = [
