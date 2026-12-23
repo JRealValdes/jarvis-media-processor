@@ -15,7 +15,7 @@ from jarvis_media_processor.audio.extract import resolve_ffmpeg
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.media.errors import MediaFileNotFoundError
 from jarvis_media_processor.media.inspect import inspect_media
-from jarvis_media_processor.media.models import MediaInfo, StreamKind
+from jarvis_media_processor.media.models import MediaInfo, StreamInfo, StreamKind
 from jarvis_media_processor.output.mux import validate_output_path
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ class OptimizeProfile(StrEnum):
 
     ARCHIVE = "archive"
     BALANCED = "balanced"
+    COMPACT = "compact"
     AUDIO_SLIM = "audio-slim"
     REMUX = "remux"
 
@@ -38,6 +39,10 @@ class OptimizeSpecError(ValueError):
 
 # Modern codecs where a second lossy pass only pays off at high bitrates.
 _EFFICIENT_VIDEO_CODECS = frozenset({"hevc", "h265", "av1", "vp9"})
+_HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67", "smpte428"})
+_REENCODE_VIDEO_PROFILES = frozenset(
+    {OptimizeProfile.ARCHIVE, OptimizeProfile.BALANCED, OptimizeProfile.COMPACT}
+)
 
 
 @dataclass(frozen=True)
@@ -80,6 +85,7 @@ class OptimizePotentialAssessment:
     video_codec: str | None
     video_bitrate_bps: int | None
     bits_per_pixel_frame: float | None
+    profile: str = OptimizeProfile.ARCHIVE.value
 
 
 @dataclass(frozen=True)
@@ -177,7 +183,111 @@ def _estimate_bits_per_pixel_frame(info: MediaInfo, bitrate_bps: int | None) -> 
     return float(bitrate_bps) / (width * height * fps)
 
 
+def _normalize_profile(profile: OptimizeProfile | str) -> OptimizeProfile:
+    if isinstance(profile, OptimizeProfile):
+        return profile
+    return OptimizeProfile(str(profile).strip().lower())
+
+
+def _resolution_class(video: StreamInfo | None) -> str:
+    """Classify a video stream as ``uhd``, ``hd``, or ``sd``."""
+    if video is None:
+        return "hd"
+    width = video.width or 0
+    height = video.height or 0
+    if width >= 3200 or height >= 1400:
+        return "uhd"
+    if width >= 1280 or height >= 720:
+        return "hd"
+    return "sd"
+
+
+def source_is_10bit(video: StreamInfo | None) -> bool:
+    """Return True when the source video is 10-bit or HDR."""
+    if video is None:
+        return False
+    pix_fmt = (video.pix_fmt or "").lower()
+    if "10" in pix_fmt or "p010" in pix_fmt or "p210" in pix_fmt:
+        return True
+    profile = (video.profile or "").lower()
+    return "10" in profile
+
+
+def source_is_hdr(video: StreamInfo | None) -> bool:
+    """Return True when the source carries HDR transfer, BT.2020, or Dolby Vision."""
+    if video is None:
+        return False
+    transfer = (video.color_transfer or "").lower()
+    primaries = (video.color_primaries or "").lower()
+    return transfer in _HDR_TRANSFERS or primaries == "bt2020" or bool(video.dolby_vision)
+
+
+def compact_maxrate_for(video: StreamInfo | None, settings: Settings) -> str:
+    """Return the compact maxrate string for the source resolution class."""
+    klass = _resolution_class(video)
+    if klass == "uhd":
+        return settings.optimize_compact_maxrate_uhd
+    if klass == "sd":
+        return settings.optimize_compact_maxrate_sd
+    return settings.optimize_compact_maxrate_hd
+
+
+def compact_target_video_bitrate_bps(video: StreamInfo | None) -> int:
+    """Heuristic compact video bitrate used by assess (not the encoder cap)."""
+    klass = _resolution_class(video)
+    if klass == "uhd":
+        return 6_000_000
+    if klass == "sd":
+        return 1_500_000
+    return 3_000_000
+
+
+def _parse_ffmpeg_bitrate(spec: str) -> int | None:
+    raw = spec.strip().lower()
+    if not raw:
+        return None
+    multiplier = 1
+    if raw.endswith("k"):
+        multiplier = 1_000
+        raw = raw[:-1]
+    elif raw.endswith("m"):
+        multiplier = 1_000_000
+        raw = raw[:-1]
+    try:
+        return int(float(raw) * multiplier)
+    except ValueError:
+        return None
+
+
+def _double_ffmpeg_bitrate(spec: str) -> str:
+    parsed = _parse_ffmpeg_bitrate(spec)
+    if parsed is None:
+        return spec
+    return str(parsed * 2)
+
+
 def assess_optimize_potential(
+    path: Path,
+    info: MediaInfo,
+    *,
+    size_threshold_bytes: int,
+    skip_efficient_max_bitrate_bps: int,
+    profile: OptimizeProfile | str = OptimizeProfile.ARCHIVE,
+) -> OptimizePotentialAssessment:
+    """Estimate if optimize is likely to reduce size for the chosen profile."""
+    profile_enum = _normalize_profile(profile)
+    if profile_enum is OptimizeProfile.COMPACT:
+        return _assess_compact_potential(path, info)
+    assessment = _assess_archive_potential(
+        path,
+        info,
+        size_threshold_bytes=size_threshold_bytes,
+        skip_efficient_max_bitrate_bps=skip_efficient_max_bitrate_bps,
+    )
+    return assessment
+
+
+def _assess_archive_potential(
     path: Path,
     info: MediaInfo,
     *,
@@ -306,6 +416,109 @@ def assess_optimize_potential(
         video_codec=codec,
         video_bitrate_bps=bitrate_bps,
         bits_per_pixel_frame=bpppf,
+        profile=OptimizeProfile.ARCHIVE.value,
+    )
+
+
+def _assess_compact_potential(path: Path, info: MediaInfo) -> OptimizePotentialAssessment:
+    """Estimate whether a compact (WEB-DL-like) re-encode is worthwhile."""
+    if not info.video_streams:
+        return OptimizePotentialAssessment(
+            score=0,
+            level=OptimizePotentialLevel.LOW,
+            recommend_optimize=False,
+            estimated_reduction_min_percent=0,
+            estimated_reduction_max_percent=0,
+            reason="No video stream detected",
+            video_codec=None,
+            video_bitrate_bps=None,
+            bits_per_pixel_frame=None,
+            profile=OptimizeProfile.COMPACT.value,
+        )
+
+    video = info.video_streams[0]
+    raw_codec = (video.codec_name or "unknown").lower()
+    codec = "hevc" if raw_codec == "h265" else raw_codec
+    size_bytes = path.stat().st_size if path.is_file() else (info.format.size_bytes or 0)
+    bitrate_bps = estimate_video_bitrate_bps(info, size_bytes)
+    bpppf = _estimate_bits_per_pixel_frame(info, bitrate_bps)
+    target_bps = compact_target_video_bitrate_bps(video)
+    efficient = codec in _EFFICIENT_VIDEO_CODECS
+    already_compact = (
+        efficient and bitrate_bps is not None and bitrate_bps <= int(target_bps * 1.2)
+    )
+
+    reasons: list[str] = [
+        f"compact target ~{target_bps} bps video for {_resolution_class(video)}",
+    ]
+    if already_compact:
+        reasons.append(
+            f"already compact {codec} at {bitrate_bps} bps; keep source rather than re-encode"
+        )
+        return OptimizePotentialAssessment(
+            score=12,
+            level=OptimizePotentialLevel.LOW,
+            recommend_optimize=False,
+            estimated_reduction_min_percent=0,
+            estimated_reduction_max_percent=8,
+            reason="; ".join(reasons),
+            video_codec=codec,
+            video_bitrate_bps=bitrate_bps,
+            bits_per_pixel_frame=bpppf,
+            profile=OptimizeProfile.COMPACT.value,
+        )
+
+    score = 40
+    if not efficient:
+        score += 25
+        reasons.append(f"legacy/less efficient codec ({codec})")
+    elif bitrate_bps is not None and bitrate_bps > target_bps * 2:
+        score += 30
+        reasons.append(
+            f"efficient codec but far above compact target ({bitrate_bps} bps > {target_bps} bps)"
+        )
+    elif bitrate_bps is not None and bitrate_bps > target_bps:
+        score += 18
+        reasons.append(
+            f"efficient codec above compact target ({bitrate_bps} bps > {target_bps} bps)"
+        )
+
+    if size_bytes > 0 and info.duration_seconds:
+        audio_budget = 384_000 * max(1, len(info.audio_streams) or 1)
+        projected = int(((target_bps + audio_budget) * info.duration_seconds) / 8)
+        if projected > 0 and size_bytes > projected:
+            reduction = int(round(100.0 * (1.0 - (projected / size_bytes))))
+            reduction_min = max(20, min(80, reduction - 10))
+            reduction_max = max(reduction_min, min(90, reduction + 5))
+            reasons.append(f"projected compact size ~{projected} bytes from {size_bytes} bytes")
+        else:
+            reduction_min, reduction_max = (15, 35)
+    else:
+        reduction_min, reduction_max = (25, 55)
+
+    score = max(0, min(100, score))
+    if score >= 65:
+        level = OptimizePotentialLevel.HIGH
+    elif score >= 40:
+        level = OptimizePotentialLevel.MEDIUM
+    else:
+        level = OptimizePotentialLevel.LOW
+
+    reasons.append(
+        "second-generation loss if the source is already a compressed encode; "
+        "prefer a cleaner master when available"
+    )
+    return OptimizePotentialAssessment(
+        score=score,
+        level=level,
+        recommend_optimize=True,
+        estimated_reduction_min_percent=reduction_min,
+        estimated_reduction_max_percent=reduction_max,
+        reason="; ".join(reasons),
+        video_codec=codec,
+        video_bitrate_bps=bitrate_bps,
+        bits_per_pixel_frame=bpppf,
+        profile=OptimizeProfile.COMPACT.value,
     )
 
 
@@ -412,22 +625,54 @@ def select_streams(
     )
 
 
-def _video_encode_args(profile: OptimizeProfile, settings: Settings) -> list[str]:
+def _crf_for_profile(profile: OptimizeProfile, settings: Settings) -> int:
+    if profile is OptimizeProfile.ARCHIVE:
+        return settings.optimize_archive_crf
+    if profile is OptimizeProfile.COMPACT:
+        return settings.optimize_compact_crf
+    return settings.optimize_balanced_crf
+
+
+def _video_encode_args(
+    profile: OptimizeProfile,
+    settings: Settings,
+    video: StreamInfo | None = None,
+) -> list[str]:
     if profile is OptimizeProfile.REMUX or profile is OptimizeProfile.AUDIO_SLIM:
         return ["-c:v", "copy"]
-    crf = (
-        settings.optimize_archive_crf
-        if profile is OptimizeProfile.ARCHIVE
-        else settings.optimize_balanced_crf
-    )
-    return [
+    if profile not in _REENCODE_VIDEO_PROFILES:
+        raise OptimizeSpecError(f"Unsupported video profile: {profile}")
+
+    args = [
         "-c:v",
         "libx265",
         "-crf",
-        str(crf),
+        str(_crf_for_profile(profile, settings)),
         "-preset",
         settings.optimize_x265_preset,
     ]
+    if profile is OptimizeProfile.COMPACT:
+        maxrate = compact_maxrate_for(video, settings)
+        args.extend(["-maxrate", maxrate, "-bufsize", _double_ffmpeg_bitrate(maxrate)])
+
+    # Preserve 10-bit / HDR signalling on re-encodes when the source has them.
+    if source_is_10bit(video) or source_is_hdr(video):
+        args.extend(["-pix_fmt", "yuv420p10le"])
+    if video is not None:
+        if video.color_primaries:
+            args.extend(["-color_primaries", video.color_primaries])
+        if video.color_transfer:
+            args.extend(["-color_trc", video.color_transfer])
+        if video.color_space:
+            args.extend(["-colorspace", video.color_space])
+        if video.color_range:
+            args.extend(["-color_range", video.color_range])
+
+    x265_params = ["repeat-headers=1"]
+    if source_is_hdr(video):
+        x265_params.append("hdr10-opt=1")
+    args.extend(["-x265-params", ":".join(x265_params)])
+    return args
 
 
 def _audio_encode_args(profile: OptimizeProfile, settings: Settings) -> list[str]:
@@ -568,6 +813,7 @@ def build_optimize_command(
     profile: OptimizeProfile,
     settings: Settings,
     with_progress: bool = False,
+    video: StreamInfo | None = None,
 ) -> list[str]:
     """Build FFmpeg argv for an optimize pass (never burns subtitles)."""
     cmd: list[str] = [
@@ -593,7 +839,7 @@ def build_optimize_command(
     for index in selected.subtitle:
         cmd.extend(["-map", f"0:{index}"])
 
-    cmd.extend(_video_encode_args(profile, settings))
+    cmd.extend(_video_encode_args(profile, settings, video=video))
     cmd.extend(_audio_encode_args(profile, settings))
     cmd.extend(["-c:s", "copy"])
     cmd.append(str(output))
@@ -714,11 +960,7 @@ def optimize_mkv(
     if not source.is_file():
         raise MediaFileNotFoundError(f"Media file not found: {source}")
 
-    profile_enum = (
-        profile
-        if isinstance(profile, OptimizeProfile)
-        else OptimizeProfile(str(profile).strip().lower())
-    )
+    profile_enum = _normalize_profile(profile)
 
     audio_filter: frozenset[str] | None
     if isinstance(keep_audio, str):
@@ -736,6 +978,12 @@ def optimize_mkv(
     ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
     info = inspect_media(source, settings=cfg)
     selected = select_streams(info, keep_audio=audio_filter, keep_subs=subs_filter)
+    video = info.video_streams[0] if info.video_streams else None
+    if video is not None and video.dolby_vision and profile_enum in _REENCODE_VIDEO_PROFILES:
+        logger.warning(
+            "Source has Dolby Vision; re-encode keeps 10-bit/HDR10 signalling when "
+            "possible, but the DV RPU may be dropped"
+        )
     cmd = build_optimize_command(
         ffmpeg,
         source,
@@ -744,6 +992,7 @@ def optimize_mkv(
         profile=profile_enum,
         settings=cfg,
         with_progress=on_progress is not None,
+        video=video,
     )
     logger.debug("Optimize MKV (%s): %s", profile_enum, " ".join(cmd))
 

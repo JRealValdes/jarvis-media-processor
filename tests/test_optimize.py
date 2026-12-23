@@ -16,6 +16,7 @@ from jarvis_media_processor.output import (
     OutputPathError,
     assess_optimize_potential,
     build_optimize_command,
+    compact_target_video_bitrate_bps,
     format_optimize_progress_line,
     optimize_mkv,
     parse_ffmpeg_speed,
@@ -223,6 +224,73 @@ def test_assess_optimize_potential_low_for_efficient_hevc(tmp_path: Path) -> Non
     assert assessment.level is OptimizePotentialLevel.LOW
     assert assessment.recommend_optimize is False
     assert assessment.estimated_reduction_max_percent <= 12
+    assert assessment.profile == "archive"
+
+
+def test_assess_compact_recommends_fat_hevc_multiplex(tmp_path: Path) -> None:
+    path = tmp_path / "fat-hevc.mkv"
+    path.write_bytes(b"x" * (8 * 1024 * 1024))
+    video = StreamInfo(
+        index=0,
+        kind=StreamKind.VIDEO,
+        codec_name="hevc",
+        bitrate=18_000_000,
+        width=3840,
+        height=1608,
+        avg_frame_rate="24/1",
+        avg_frame_rate_fps=24.0,
+        pix_fmt="yuv420p10le",
+    )
+    info = MediaInfo(
+        path=path,
+        format=FormatInfo(duration_seconds=1200.0, size_bytes=path.stat().st_size),
+        streams=[video],
+        video_streams=[video],
+        audio_streams=[],
+    )
+    assessment = assess_optimize_potential(
+        path,
+        info,
+        size_threshold_bytes=6 * 1024 * 1024,
+        skip_efficient_max_bitrate_bps=15_000_000,
+        profile=OptimizeProfile.COMPACT,
+    )
+    assert assessment.profile == "compact"
+    assert assessment.recommend_optimize is True
+    assert assessment.estimated_reduction_max_percent >= 30
+    assert "compact target" in assessment.reason
+
+
+def test_assess_compact_keeps_already_compact_hevc(tmp_path: Path) -> None:
+    path = tmp_path / "compact-hevc.mkv"
+    path.write_bytes(b"x" * (2 * 1024 * 1024))
+    video = StreamInfo(
+        index=0,
+        kind=StreamKind.VIDEO,
+        codec_name="hevc",
+        bitrate=5_100_000,
+        width=3840,
+        height=1608,
+        avg_frame_rate="24/1",
+        avg_frame_rate_fps=24.0,
+    )
+    info = MediaInfo(
+        path=path,
+        format=FormatInfo(duration_seconds=1200.0, size_bytes=path.stat().st_size),
+        streams=[video],
+        video_streams=[video],
+        audio_streams=[],
+    )
+    assessment = assess_optimize_potential(
+        path,
+        info,
+        size_threshold_bytes=6 * 1024 * 1024,
+        skip_efficient_max_bitrate_bps=15_000_000,
+        profile="compact",
+    )
+    assert assessment.recommend_optimize is False
+    assert "keep source" in assessment.reason
+    assert compact_target_video_bitrate_bps(video) == 6_000_000
 
 
 def test_parse_language_list_none_keeps_all() -> None:
@@ -442,6 +510,51 @@ def test_build_optimize_command_archive_crf() -> None:
     assert cmd[cmd.index("-crf") + 1] == "18"
 
 
+def test_build_optimize_command_compact_uses_crf_and_uhd_maxrate() -> None:
+    settings = Settings(_env_file=None, optimize_compact_crf=26)
+    video = StreamInfo(
+        index=0,
+        kind=StreamKind.VIDEO,
+        codec_name="hevc",
+        width=3840,
+        height=1608,
+        pix_fmt="yuv420p10le",
+        profile="Main 10",
+        color_primaries="bt2020",
+        color_transfer="smpte2084",
+        color_space="bt2020nc",
+        color_range="tv",
+        dolby_vision=True,
+    )
+    selected = select_streams(
+        _media(
+            _stream(0, StreamKind.VIDEO, codec_name="hevc"),
+            _stream(1, StreamKind.AUDIO, language="eng"),
+        )
+    )
+    cmd = build_optimize_command(
+        "ffmpeg",
+        Path("in.mkv"),
+        Path("out.mkv"),
+        selected,
+        profile=OptimizeProfile.COMPACT,
+        settings=settings,
+        video=video,
+    )
+    joined = " ".join(cmd)
+    assert cmd[cmd.index("-c:v") + 1] == "libx265"
+    assert cmd[cmd.index("-crf") + 1] == "26"
+    assert cmd[cmd.index("-maxrate") + 1] == "10M"
+    assert cmd[cmd.index("-bufsize") + 1] == "20000000"
+    assert cmd[cmd.index("-pix_fmt") + 1] == "yuv420p10le"
+    assert cmd[cmd.index("-color_primaries") + 1] == "bt2020"
+    assert cmd[cmd.index("-color_trc") + 1] == "smpte2084"
+    assert cmd[cmd.index("-colorspace") + 1] == "bt2020nc"
+    assert "hdr10-opt=1" in joined
+    assert "-vf" not in cmd
+    assert "subtitles=" not in joined
+
+
 def test_build_optimize_command_audio_slim() -> None:
     settings = Settings(_env_file=None)
     selected = select_streams(
@@ -557,6 +670,35 @@ def test_optimize_remux_keep_filters_integration(tmp_path: Path) -> None:
     assert out.is_file()
     info = inspect_media(out, settings=settings)
     assert len(info.video_streams) == 1
+    assert len(info.audio_streams) == 1
+    assert info.audio_streams[0].language == "spa"
+    subs = [s for s in info.streams if s.kind == StreamKind.SUBTITLE]
+    assert len(subs) == 1
+    assert subs[0].language == "spa"
+
+
+@requires_ffmpeg
+def test_optimize_compact_reencodes_hevc(tmp_path: Path) -> None:
+    from jarvis_media_processor.media import inspect_media
+
+    source = _build_multi_track_fixture(tmp_path)
+    out = tmp_path / "compact.mkv"
+    settings = Settings(
+        _env_file=None,
+        optimize_audio_codec="aac",
+        optimize_audio_bitrate="128k",
+        optimize_x265_preset="ultrafast",
+    )
+    optimize_mkv(
+        source,
+        out,
+        profile=OptimizeProfile.COMPACT,
+        keep_audio="spa",
+        keep_subs="spa",
+        settings=settings,
+    )
+    info = inspect_media(out, settings=settings)
+    assert info.video_streams[0].codec_name in {"hevc", "h265"}
     assert len(info.audio_streams) == 1
     assert info.audio_streams[0].language == "spa"
     subs = [s for s in info.streams if s.kind == StreamKind.SUBTITLE]
