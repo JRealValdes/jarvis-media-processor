@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from jarvis_media_processor.alignment.detect import detect_alignment
+from jarvis_media_processor.alignment.head_tail_lock import parse_user_head_tail_locks
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.jobs.models import JobError, JobProgress, JobRecord, JobState, utc_now
 from jarvis_media_processor.jobs.store import JobStore
@@ -174,6 +175,13 @@ def run_graft_pipeline(
             settings=cfg,
             use_video=params.use_video,
             force_head_tail_lock=params.force_head_tail_lock,
+            user_head_tail_locks=parse_user_head_tail_locks(
+                head_base=params.head_lock_base,
+                head_donor=params.head_lock_donor,
+                tail_base=params.tail_lock_base,
+                tail_donor=params.tail_lock_donor,
+                shot_cut=params.lock_by_shot_cut,
+            ),
             base_audio_stream_index=base_audio_idx,
             donor_match_stream_index=donor_match_idx,
             same_language_audio=same_language,
@@ -386,6 +394,11 @@ def default_idempotency_key(
     use_video: bool,
     fine_warp: bool,
     force_head_tail_lock: bool = False,
+    head_lock_base: float | None = None,
+    head_lock_donor: float | None = None,
+    tail_lock_base: float | None = None,
+    tail_lock_donor: float | None = None,
+    lock_by_shot_cut: bool = False,
     optimize_after_mux: bool | None = None,
     base_audio_language: str | None = None,
     base_audio_stream: int | None = None,
@@ -409,4 +422,14 @@ def default_idempotency_key(
     ]
     if force_head_tail_lock:
         parts.append("force_head_tail=1")
+    if any(
+        v is not None
+        for v in (head_lock_base, head_lock_donor, tail_lock_base, tail_lock_donor)
+    ) or lock_by_shot_cut:
+        parts.append(
+            "user_locks="
+            f"{head_lock_base!s}:{head_lock_donor!s}:"
+            f"{tail_lock_base!s}:{tail_lock_donor!s}:"
+            f"shot={int(lock_by_shot_cut)}"
+        )
     return "|".join(parts)

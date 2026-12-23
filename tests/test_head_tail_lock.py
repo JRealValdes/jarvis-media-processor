@@ -8,11 +8,16 @@ import numpy as np
 
 from jarvis_media_processor.alignment.head_tail_lock import (
     ContentLock,
+    HeadTailLockError,
     HeadTailLockResult,
+    UserHeadTailLockSpec,
     alignment_from_head_tail_lock,
     evaluate_head_tail_lock_alignment,
+    evaluate_user_head_tail_locks,
     find_head_lock,
     find_tail_lock,
+    parse_user_head_tail_locks,
+    resolve_unique_shot_cut,
     trailing_credits_seconds,
     two_point_map,
 )
@@ -291,3 +296,95 @@ def test_rejected_lock_emits_recipe_only_when_forced() -> None:
     assert forced.segments
     assert forced.evidence.get("head_tail_forced") == 1
     assert any("Forced despite strategy-0 status linear_with_cuts" in n for n in forced.notes)
+
+
+def test_unique_shot_cut_in_named_second_is_trusted() -> None:
+    assert resolve_unique_shot_cut([10.0, 119.4, 200.0], 119.0, timeline="base") == 119.4
+
+
+def test_empty_or_ambiguous_shot_cut_second_is_rejected() -> None:
+    try:
+        resolve_unique_shot_cut([10.0, 200.0], 119.0, timeline="base")
+        raise AssertionError("expected empty second to fail")
+    except HeadTailLockError as exc:
+        assert "No shot cut" in str(exc)
+    try:
+        resolve_unique_shot_cut([119.1, 119.8], 119.0, timeline="donor")
+        raise AssertionError("expected ambiguous second to fail")
+    except HeadTailLockError as exc:
+        assert "2 shot cuts" in str(exc)
+
+
+def test_user_shot_cut_locks_fit_line_and_extrapolate_edges() -> None:
+    spec = UserHeadTailLockSpec(
+        head_base=300.0,
+        head_donor=384.0,
+        tail_base=5300.0,
+        tail_donor=5381.0,
+        shot_cut=True,
+    )
+    result = evaluate_user_head_tail_locks(
+        spec,
+        base_shot_times=[12.0, 300.2, 5300.7, 5400.0],
+        donor_shot_times=[80.0, 384.1, 5381.4],
+    )
+    assert result.accepted
+    assert result.status == "user_shot_cut"
+    assert result.start is not None and result.end is not None
+    assert result.start.base_time == 300.2
+    assert result.start.donor_time == 384.1
+    assert result.end.base_time == 5300.7
+    assert result.speed is not None and result.offset_seconds is not None
+    # Interior interpolation: midpoint stays on the fitted line.
+    mid_base = 0.5 * (result.start.base_time + result.end.base_time)
+    predicted = result.speed * mid_base + result.offset_seconds
+    mid_donor = 0.5 * (result.start.donor_time + result.end.donor_time)
+    assert abs(predicted - mid_donor) < 1e-6
+
+    doc = alignment_from_head_tail_lock(
+        result, base_duration=5451.0, donor_duration=5534.0
+    )
+    assert doc is not None
+    assert doc.evidence.get("head_tail_user_pinned") == 1
+    assert doc.segments[0].base_start == 0.0
+    assert doc.segments[-1].base_end == 5451.0
+    # Same line extrapolated to t=0: donor ≈ offset.
+    assert abs(doc.segments[0].donor_start - max(0.0, result.offset_seconds)) < 0.05
+    assert abs(doc.segments[0].speed - result.speed) < 1e-9
+    assert any("extrapolated" in note.lower() for note in doc.notes)
+
+
+def test_user_pinned_times_do_not_snap_to_cuts() -> None:
+    spec = parse_user_head_tail_locks(
+        head_base=100.0,
+        head_donor=185.0,
+        tail_base=400.0,
+        tail_donor=485.0,
+        shot_cut=False,
+    )
+    assert spec is not None
+    result = evaluate_user_head_tail_locks(spec)
+    assert result.start is not None
+    assert result.start.base_time == 100.0
+    assert result.start.donor_time == 185.0
+    assert result.status == "user_pinned"
+
+
+def test_head_lock_search_expands_past_first_120s() -> None:
+    prefix = 180
+    content = 200
+    base_hashes = [_hash_for(30_000 + i) for i in range(prefix)] + [
+        _hash_for(i) for i in range(content)
+    ]
+    donor_hashes = [_hash_for(40_000 + i) for i in range(16)] + [
+        _hash_for(i) for i in range(content)
+    ]
+    result = evaluate_head_tail_lock_alignment(
+        _frames([float(i) for i in range(len(base_hashes))], base_hashes, role="base"),
+        _frames([float(i) for i in range(len(donor_hashes))], donor_hashes, role="donor"),
+        window_seconds=32.0,
+        probe_count=8,
+    )
+    assert result.start is not None
+    assert result.start.base_time >= 170.0
+    assert any("expanding search" in note for note in result.notes)

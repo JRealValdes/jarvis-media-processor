@@ -51,6 +51,11 @@ class JobParams(BaseModel):
     output_path: Path
     use_video: bool = True
     force_head_tail_lock: bool = False
+    head_lock_base: float | None = None
+    head_lock_donor: float | None = None
+    tail_lock_base: float | None = None
+    tail_lock_donor: float | None = None
+    lock_by_shot_cut: bool = False
     fine_warp: bool = True
     optimize_after_mux: bool | None = None
     donor_language: str = "spa"

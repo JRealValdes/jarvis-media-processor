@@ -45,6 +45,45 @@ def job_submit(
             ),
         ),
     ] = False,
+    head_lock_base: Annotated[
+        float | None,
+        typer.Option(
+            "--head-lock-base",
+            help="User head lock time on the base timeline (seconds).",
+        ),
+    ] = None,
+    head_lock_donor: Annotated[
+        float | None,
+        typer.Option(
+            "--head-lock-donor",
+            help="User head lock time on the donor timeline (seconds).",
+        ),
+    ] = None,
+    tail_lock_base: Annotated[
+        float | None,
+        typer.Option(
+            "--tail-lock-base",
+            help="User tail lock time on the base timeline (seconds).",
+        ),
+    ] = None,
+    tail_lock_donor: Annotated[
+        float | None,
+        typer.Option(
+            "--tail-lock-donor",
+            help="User tail lock time on the donor timeline (seconds).",
+        ),
+    ] = None,
+    lock_by_shot_cut: Annotated[
+        bool,
+        typer.Option(
+            "--lock-by-shot-cut",
+            help=(
+                "Treat each named lock second as a shot cut. If that second has "
+                "exactly one detected cut, trust its timestamp; do not compare "
+                "appearance across versions."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux reconstructed WAV without fine-warp."),
@@ -140,6 +179,11 @@ def job_submit(
             output,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            head_lock_base=head_lock_base,
+            head_lock_donor=head_lock_donor,
+            tail_lock_base=tail_lock_base,
+            tail_lock_donor=tail_lock_donor,
+            lock_by_shot_cut=lock_by_shot_cut,
             fine_warp=not skip_fine_warp,
             optimize_after_mux=False if no_optimize else None,
             donor_language=donor_language,
