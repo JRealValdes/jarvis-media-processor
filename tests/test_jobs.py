@@ -112,11 +112,24 @@ def test_default_idempotency_key_stable(tmp_path: Path) -> None:
     k6 = default_idempotency_key(
         a, b, o, use_video=True, fine_warp=True, force_head_tail_lock=True
     )
+    k7 = default_idempotency_key(
+        a,
+        b,
+        o,
+        use_video=True,
+        fine_warp=True,
+        head_lock_base=300.0,
+        head_lock_donor=384.0,
+        tail_lock_base=5300.0,
+        tail_lock_donor=5381.0,
+        lock_by_shot_cut=True,
+    )
     assert k1 == k2
     assert k1 != k3
     assert k1 != k4
     assert k1 != k5
     assert k1 != k6
+    assert k1 != k7
 
 
 def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

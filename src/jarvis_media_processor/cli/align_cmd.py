@@ -76,8 +76,51 @@ def align_command(
             ),
         ),
     ] = False,
+    head_lock_base: Annotated[
+        float | None,
+        typer.Option(
+            "--head-lock-base",
+            help="User head lock time on the base timeline (seconds).",
+        ),
+    ] = None,
+    head_lock_donor: Annotated[
+        float | None,
+        typer.Option(
+            "--head-lock-donor",
+            help="User head lock time on the donor timeline (seconds).",
+        ),
+    ] = None,
+    tail_lock_base: Annotated[
+        float | None,
+        typer.Option(
+            "--tail-lock-base",
+            help="User tail lock time on the base timeline (seconds).",
+        ),
+    ] = None,
+    tail_lock_donor: Annotated[
+        float | None,
+        typer.Option(
+            "--tail-lock-donor",
+            help="User tail lock time on the donor timeline (seconds).",
+        ),
+    ] = None,
+    lock_by_shot_cut: Annotated[
+        bool,
+        typer.Option(
+            "--lock-by-shot-cut",
+            help=(
+                "Treat each named lock second as a shot cut. If that second has "
+                "exactly one detected cut, trust its timestamp; do not compare "
+                "appearance across versions."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Detect escalating temporal alignment between base and donor."""
+    from jarvis_media_processor.alignment.head_tail_lock import (
+        HeadTailLockError,
+        parse_user_head_tail_locks,
+    )
     from jarvis_media_processor.media import (
         AudioStreamSelectError,
         inspect_media,
@@ -118,6 +161,17 @@ def align_command(
                 base_info.audio_streams[base_idx].language,
                 donor_info.audio_streams[donor_idx].language,
             )
+        try:
+            user_locks = parse_user_head_tail_locks(
+                head_base=head_lock_base,
+                head_donor=head_lock_donor,
+                tail_base=tail_lock_base,
+                tail_donor=tail_lock_donor,
+                shot_cut=lock_by_shot_cut,
+            )
+        except HeadTailLockError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
         doc = detect_alignment(
             base,
             donor,
@@ -128,6 +182,7 @@ def align_command(
             donor_match_stream_index=donor_idx,
             same_language_audio=same_language,
             force_head_tail_lock=force_head_tail_lock,
+            user_head_tail_locks=user_locks,
         )
     except MediaFileNotFoundError as exc:
         typer.echo(str(exc), err=True)

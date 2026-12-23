@@ -65,6 +65,10 @@ Perception for strategy-0 stops at frames + activity envelopes. If the cheap loc
 
 Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `--force-head-tail-lock` to emit the head/tail (start/end) recipe even when strategy-0 would fall back. If no usable map can be built, the command fails instead of silently using the dense pipeline.
 
+Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration.
+
+User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects that whole second. Shot cuts are detected per timeline. If the second contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named second is an error. User-pinned locks skip automatic lock search and dense curve-walk.
+
 ### 3. Curve-walk (structure on the donor/base)
 
 Walks **visual activity envelopes** (optionally confirmed with pHash frames).

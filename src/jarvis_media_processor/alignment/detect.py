@@ -34,8 +34,11 @@ from jarvis_media_processor.alignment.evidence import (
     visual_time_pairs,
 )
 from jarvis_media_processor.alignment.head_tail_lock import (
+    HeadTailLockError,
+    UserHeadTailLockSpec,
     alignment_from_head_tail_lock,
     evaluate_head_tail_lock_from_report,
+    evaluate_user_head_tail_locks_from_report,
 )
 from jarvis_media_processor.alignment.models import AlignmentDocument, TimelineInterval
 from jarvis_media_processor.alignment.same_language_audio import (
@@ -502,6 +505,7 @@ def detect_alignment(
     donor_match_stream_index: int | None = None,
     same_language_audio: bool = False,
     force_head_tail_lock: bool = False,
+    user_head_tail_locks: UserHeadTailLockSpec | None = None,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
 
@@ -517,6 +521,9 @@ def detect_alignment(
         same_language_audio: When True, do not downweight audio landmarks vs visual.
         force_head_tail_lock: If True, emit the head/tail (start/end) lock recipe
             even when strategy-0 would fall back, provided a map can be built.
+        user_head_tail_locks: Optional user-pinned head/tail times. When set,
+            strategy-0 uses those locks (optionally snapped to a unique shot cut)
+            and skips automatic lock search.
 
     Returns:
         ``AlignmentDocument`` written under ``workspace``.
@@ -524,6 +531,10 @@ def detect_alignment(
     cfg = settings or get_settings()
     if force_head_tail_lock and not use_video:
         raise RuntimeError("force_head_tail_lock requires visual perception")
+    if user_head_tail_locks is not None and not use_video:
+        raise RuntimeError("user head/tail locks require visual perception")
+    if user_head_tail_locks is not None:
+        user_head_tail_locks.validate()
     base = Path(base_path)
     donor = Path(donor_path)
     work = Path(workspace)
@@ -557,20 +568,41 @@ def detect_alignment(
             report = perceive_media_visuals(base, donor, visual_dir, settings=cfg)
             visual_matches = report.matches
             if report.base_frames and report.donor_frames:
-                lock = evaluate_head_tail_lock_from_report(report)
-                cheap = alignment_from_head_tail_lock(
-                    lock,
-                    base_duration=float(base_audio.duration_seconds),
-                    donor_duration=float(donor_audio.duration_seconds),
-                    base_path=base.resolve(),
-                    donor_path=donor.resolve(),
-                    force=force_head_tail_lock,
-                )
-                if cheap is None and force_head_tail_lock:
-                    raise RuntimeError(
-                        "Forced head/tail lock could not build a recipe "
-                        f"({lock.status})."
+                if user_head_tail_locks is not None:
+                    try:
+                        lock = evaluate_user_head_tail_locks_from_report(
+                            report, user_head_tail_locks
+                        )
+                    except HeadTailLockError as exc:
+                        raise RuntimeError(str(exc)) from exc
+                    cheap = alignment_from_head_tail_lock(
+                        lock,
+                        base_duration=float(base_audio.duration_seconds),
+                        donor_duration=float(donor_audio.duration_seconds),
+                        base_path=base.resolve(),
+                        donor_path=donor.resolve(),
+                        force=True,
                     )
+                    if cheap is None:
+                        raise RuntimeError(
+                            "User head/tail locks could not build a recipe "
+                            f"({lock.status})."
+                        )
+                else:
+                    lock = evaluate_head_tail_lock_from_report(report)
+                    cheap = alignment_from_head_tail_lock(
+                        lock,
+                        base_duration=float(base_audio.duration_seconds),
+                        donor_duration=float(donor_audio.duration_seconds),
+                        base_path=base.resolve(),
+                        donor_path=donor.resolve(),
+                        force=force_head_tail_lock,
+                    )
+                    if cheap is None and force_head_tail_lock:
+                        raise RuntimeError(
+                            "Forced head/tail lock could not build a recipe "
+                            f"({lock.status})."
+                        )
                 if cheap is not None:
                     if cfg.alignment_audio_refine_window_seconds and report.base_frames:
                         cheap, refinement = refine_alignment_audio_offset(
@@ -588,9 +620,13 @@ def detect_alignment(
                             )
                     out = work / "alignment.json"
                     skip_note = (
-                        "Dense visual matching skipped after forced head/tail lock."
-                        if force_head_tail_lock and not lock.accepted
-                        else "Dense visual matching skipped after strategy-0 accept."
+                        "Dense visual matching skipped after user-pinned head/tail lock."
+                        if user_head_tail_locks is not None
+                        else (
+                            "Dense visual matching skipped after forced head/tail lock."
+                            if force_head_tail_lock and not lock.accepted
+                            else "Dense visual matching skipped after strategy-0 accept."
+                        )
                     )
                     cheap.notes = list(cheap.notes) + [
                         skip_note,
@@ -608,9 +644,9 @@ def detect_alignment(
                     f"Strategy-0 head/tail lock fallback ({lock.status}).",
                     *lock.notes,
                 ]
-            elif force_head_tail_lock:
+            elif force_head_tail_lock or user_head_tail_locks is not None:
                 raise RuntimeError(
-                    "Forced head/tail lock needs sampled base and donor frames."
+                    "Head/tail lock needs sampled base and donor frames."
                 )
             report = match_perceived_visuals(report, visual_dir, settings=cfg)
             visual_matches = report.matches
@@ -655,7 +691,7 @@ def detect_alignment(
                     encoding="utf-8",
                 )
         except Exception as exc:  # noqa: BLE001 - video is optional evidence
-            if force_head_tail_lock:
+            if force_head_tail_lock or user_head_tail_locks is not None:
                 raise
             logger.warning("Visual matching skipped: %s", exc)
 
