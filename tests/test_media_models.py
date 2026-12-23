@@ -66,3 +66,23 @@ def test_frame_rate_edge_cases() -> None:
     assert stream2.sample_rate is None
     assert stream2.channels is None
     assert stream2.kind == StreamKind.AUDIO
+
+
+def test_parse_hdr_and_dolby_vision_side_data() -> None:
+    stream = stream_info_from_ffprobe(
+        {
+            "index": 0,
+            "codec_type": "video",
+            "codec_name": "hevc",
+            "profile": "Main 10",
+            "pix_fmt": "yuv420p10le",
+            "color_range": "tv",
+            "color_space": "bt2020nc",
+            "color_transfer": "smpte2084",
+            "color_primaries": "bt2020",
+            "side_data_list": [{"side_data_type": "DOVI configuration record"}],
+        }
+    )
+    assert stream.color_transfer == "smpte2084"
+    assert stream.color_primaries == "bt2020"
+    assert stream.dolby_vision is True

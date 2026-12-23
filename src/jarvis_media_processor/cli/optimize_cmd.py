@@ -36,8 +36,8 @@ def optimize_command(
             "-p",
             help=(
                 "Quality/size profile: archive (HEVC CRF~18, default), "
-                "balanced (HEVC CRF~21), audio-slim (video copy + audio re-encode), "
-                "remux (stream copy + drop)."
+                "balanced (HEVC CRF~21), compact (HEVC CRF~26 + maxrate, WEB-DL-like), "
+                "audio-slim (video copy + audio re-encode), remux (stream copy + drop)."
             ),
         ),
     ] = OptimizeProfile.ARCHIVE,
@@ -121,6 +121,17 @@ def optimize_command(
 
 def optimize_assess_command(
     source: Annotated[Path, typer.Argument(help="Input media path to assess.")],
+    profile: Annotated[
+        OptimizeProfile,
+        typer.Option(
+            "--profile",
+            "-p",
+            help=(
+                "Assess against this optimize target: archive (default, near-transparent) "
+                "or compact (WEB-DL-like size)."
+            ),
+        ),
+    ] = OptimizeProfile.ARCHIVE,
 ) -> None:
     """Estimate if optimize is likely worthwhile before encoding."""
     settings = get_settings()
@@ -133,6 +144,7 @@ def optimize_assess_command(
             info,
             size_threshold_bytes=settings.optimize_size_threshold_bytes,
             skip_efficient_max_bitrate_bps=settings.optimize_skip_efficient_max_bitrate_bps,
+            profile=profile,
         )
     except (MediaFileNotFoundError, ValueError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
@@ -148,6 +160,7 @@ def optimize_assess_command(
         if assessment.bits_per_pixel_frame is not None
         else "unknown"
     )
+    typer.echo(f"Profile: {assessment.profile}")
     typer.echo(f"Potential: {assessment.level.value.upper()} ({assessment.score}/100)")
     typer.echo(f"Recommend optimize: {'yes' if assessment.recommend_optimize else 'no'}")
     typer.echo(

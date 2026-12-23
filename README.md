@@ -239,21 +239,27 @@ Profiles:
 |---------|-------|-------|
 | `archive` | HEVC (`libx265`) CRF ~18 (default) | re-encode (`JMP_OPTIMIZE_AUDIO_*`) |
 | `balanced` | HEVC CRF ~21 | re-encode |
+| `compact` | HEVC CRF ~26 + resolution maxrate (WEB-DL-like size) | re-encode |
 | `audio-slim` | stream copy | re-encode only |
 | `remux` | stream copy | stream copy (drop unwanted tracks) |
 
 ```bash
 uv run jmp optimize path/to/big.mkv -o path/to/smaller.mkv
 uv run jmp optimize path/to/big.mkv -o out.mkv --profile archive
+uv run jmp optimize path/to/big.mkv -o out.mkv --profile compact \
+  --keep-audio spa,eng --keep-subs spa,eng
 uv run jmp optimize path/to/big.mkv -o out.mkv --profile remux \
   --keep-audio spa,eng --keep-subs spa,eng
 uv run jmp optimize path/to/big.mkv -o out.mkv --dry-run
 uv run jmp optimize path/to/big.mkv -o out.mkv --no-progress
 uv run jmp optimize-assess path/to/big.mkv
+uv run jmp optimize-assess path/to/big.mkv --profile compact
 ```
 
 Live percent / ETA prints on stderr while encoding (disable with `--no-progress`). Omit `--keep-audio` / `--keep-subs` to keep every track of that kind. CRF and audio encoder defaults are under `JMP_OPTIMIZE_*` (see `.env.example`).
-`jmp optimize-assess` provides a heuristic preflight score and estimated reduction range; it is guidance, not an exact final-size prediction.
+`jmp optimize-assess` provides a heuristic preflight score and estimated reduction range; it is guidance, not an exact final-size prediction. Pass `--profile compact` to score against the compact size target.
+
+`compact` is optional and does **not** replace `archive`. Use it when the goal is a small library file that still looks good on a TV, not a near-transparent copy of the source. Prefer `--keep-audio` / `--keep-subs` so extra dubs and PGS tracks do not dominate the size. Softsubs stay unburned. Re-encodes keep 10-bit/HDR signalling when the source has it; Dolby Vision RPU may be dropped. If a compact source already looks good, keep it rather than re-encoding a fatter multiplex (second-generation loss). Details: [docs/optimize-compact.md](docs/optimize-compact.md).
 
 ## Development
 
@@ -295,6 +301,10 @@ Settings live in `jarvis_media_processor.config.settings.Settings` and are loade
 | `JMP_FFPROBE_PATH` | `ffprobe` | FFprobe executable |
 | `JMP_OPTIMIZE_ARCHIVE_CRF` | `18` | libx265 CRF for `jmp optimize --profile archive` |
 | `JMP_OPTIMIZE_BALANCED_CRF` | `21` | libx265 CRF for `balanced` |
+| `JMP_OPTIMIZE_COMPACT_CRF` | `26` | libx265 CRF for `compact` |
+| `JMP_OPTIMIZE_COMPACT_MAXRATE_UHD` | `10M` | Compact max video bitrate for UHD/4K |
+| `JMP_OPTIMIZE_COMPACT_MAXRATE_HD` | `5M` | Compact max video bitrate for 720p/1080p |
+| `JMP_OPTIMIZE_COMPACT_MAXRATE_SD` | `2500k` | Compact max video bitrate for sub-HD |
 | `JMP_OPTIMIZE_X265_PRESET` | `medium` | libx265 preset |
 | `JMP_OPTIMIZE_AUDIO_CODEC` | `libopus` | Audio encoder for non-`remux` profiles |
 | `JMP_OPTIMIZE_AUDIO_BITRATE` | `384k` | Audio bitrate for those profiles (5.1-friendly) |

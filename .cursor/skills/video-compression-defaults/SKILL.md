@@ -28,7 +28,7 @@ uv run jmp optimize "<input>.mkv" -o "<output>.mkv"
 When the user requests an explicit profile:
 
 ```bash
-uv run jmp optimize "<input>.mkv" -o "<output>.mkv" --profile <archive|balanced|audio-slim|remux>
+uv run jmp optimize "<input>.mkv" -o "<output>.mkv" --profile <archive|balanced|compact|audio-slim|remux>
 ```
 
 Optional language filtering when requested:
@@ -41,6 +41,7 @@ Optional language filtering when requested:
 
 - If the user asks for "maximum quality" and does not specify otherwise, keep defaults.
 - If the user asks for stronger reduction, suggest `balanced` and explain quality trade-off.
+- If the user asks for WEB-DL-like / much smaller library size, suggest `compact` and explain that `archive` stays the near-transparent default. Prefer `--keep-audio` / `--keep-subs`. If a compact source already looks good, keep it instead of re-encoding a fatter multiplex.
 - If the user asks for preview only, use `--dry-run`.
 - If the user asks to disable progress output, use `--no-progress`.
 

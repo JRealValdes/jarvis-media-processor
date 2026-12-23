@@ -367,13 +367,34 @@ class Settings(BaseSettings):
         le=51,
         description="libx265 CRF for the balanced optimize profile.",
     )
+    optimize_compact_crf: int = Field(
+        default=26,
+        ge=0,
+        le=51,
+        description=(
+            "libx265 CRF for the compact optimize profile "
+            "(WEB-DL-like size; lower quality headroom than archive/balanced)."
+        ),
+    )
+    optimize_compact_maxrate_uhd: str = Field(
+        default="10M",
+        description="Max video bitrate for compact encodes of UHD/4K sources.",
+    )
+    optimize_compact_maxrate_hd: str = Field(
+        default="5M",
+        description="Max video bitrate for compact encodes of 720p/1080p sources.",
+    )
+    optimize_compact_maxrate_sd: str = Field(
+        default="2500k",
+        description="Max video bitrate for compact encodes of sub-HD sources.",
+    )
     optimize_x265_preset: str = Field(
         default="medium",
-        description="libx265 preset for archive/balanced optimize profiles.",
+        description="libx265 preset for archive/balanced/compact optimize profiles.",
     )
     optimize_audio_codec: str = Field(
         default="libopus",
-        description="Audio encoder for archive/balanced/audio-slim optimize profiles.",
+        description="Audio encoder for archive/balanced/compact/audio-slim optimize profiles.",
     )
     optimize_audio_bitrate: str = Field(
         default="384k",
@@ -406,7 +427,7 @@ class Settings(BaseSettings):
     )
     jobs_optimize_profile: str = Field(
         default="archive",
-        description="Optimize profile used by post-mux job step (archive|balanced|...).",
+        description="Optimize profile used by post-mux job step (archive|balanced|compact|...).",
     )
 
     # Nightly library optimize (movies-first; see docs/nightly-library-optimize.md)

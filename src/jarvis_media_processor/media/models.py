@@ -38,6 +38,11 @@ class StreamInfo(BaseModel):
     pix_fmt: str | None = None
     avg_frame_rate: str | None = None
     avg_frame_rate_fps: float | None = None
+    color_range: str | None = None
+    color_space: str | None = None
+    color_transfer: str | None = None
+    color_primaries: str | None = None
+    dolby_vision: bool = False
     # Audio
     sample_rate: int | None = None
     channels: int | None = None
@@ -128,6 +133,20 @@ def _stream_kind(codec_type: str | None) -> StreamKind:
     return mapping.get(codec_type.lower(), StreamKind.UNKNOWN)
 
 
+def _stream_has_dolby_vision(raw: dict[str, Any]) -> bool:
+    """Return True when FFprobe reports a Dolby Vision configuration record."""
+    side_data = raw.get("side_data_list") or []
+    if not isinstance(side_data, list):
+        return False
+    for entry in side_data:
+        if not isinstance(entry, dict):
+            continue
+        kind = str(entry.get("side_data_type") or "").lower()
+        if "dovi" in kind or "dolby vision" in kind:
+            return True
+    return False
+
+
 def stream_info_from_ffprobe(raw: dict[str, Any]) -> StreamInfo:
     """Build ``StreamInfo`` from one FFprobe ``streams[]`` entry.
 
@@ -156,6 +175,11 @@ def stream_info_from_ffprobe(raw: dict[str, Any]) -> StreamInfo:
         pix_fmt=raw.get("pix_fmt"),
         avg_frame_rate=avg_rate,
         avg_frame_rate_fps=_parse_frame_rate(avg_rate),
+        color_range=raw.get("color_range"),
+        color_space=raw.get("color_space"),
+        color_transfer=raw.get("color_transfer"),
+        color_primaries=raw.get("color_primaries"),
+        dolby_vision=_stream_has_dolby_vision(raw),
         sample_rate=_parse_int(raw.get("sample_rate")),
         channels=_parse_int(raw.get("channels")),
         channel_layout=raw.get("channel_layout"),
