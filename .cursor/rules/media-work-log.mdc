@@ -1,0 +1,45 @@
+---
+description: After NAS upload confirmation, append graft/optimize work to the local markdown log
+alwaysApply: true
+---
+
+# Local media work log
+
+Keep a private record of **graft** and **optimize** (including remux-only
+`jmp optimize`) jobs. Real titles are allowed **only** in the local file.
+
+## File
+
+- Path: `.jmp/media-work-log.md` (gitignored with `.jmp/`)
+- Never commit this file, never copy titles into tests, fixtures, docs,
+  issues, PRs, or rules
+- If the file is missing, create it with the same headings as the existing log
+
+## When to write
+
+Write **only after** the work is done **and** the user confirms it is on the NAS
+(upload, copy, replace in the library share, or equivalent: “ya está en el NAS”,
+“lo subí”, “súbelo y queda registrado”).
+
+Do **not** log on export alone, listen-OK alone, or because Desktop/Downloads
+are empty.
+
+If they confirm several titles in one batch, log each title (series: one row
+per season or the whole series, with episode scope).
+
+## What to record
+
+Append or update the **Confirmado en NAS** table:
+
+- date of the NAS confirmation
+- title `(Year)` or `Series (Year) SxxEyy`
+- work: `graft` / `optimize <profile>` / `remux`
+- short notes (size, profile, redo) without secrets
+
+Move the title out of any local/pending section. Do not invent NAS confirmation
+from older chats.
+
+## After graft / optimize
+
+You may keep the title in a local/pending section when the deliverable exists
+but NAS upload is not confirmed. Promote it when they confirm.

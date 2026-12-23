@@ -45,4 +45,8 @@ an already-fresh anchor unless the user asks.
 
 ```text
 export → auto-audit → propose audio backup → (listen-OK + useful) → propose anchor
+→ (user confirms NAS upload) → log in `.jmp/media-work-log.md`
 ```
+
+NAS logging is defined in `media-work-log.mdc`. Do not write the log until
+the user confirms the deliverable is on the NAS.
