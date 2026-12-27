@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from enum import Enum
+from enum import Enum, StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -27,12 +27,40 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+class JobStepStatus(StrEnum):
+    """Lifecycle of one graft pipeline step."""
+
+    PENDING = "pending"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class JobStepProgress(BaseModel):
+    """Progress for one named pipeline step."""
+
+    name: str
+    status: JobStepStatus = JobStepStatus.PENDING
+    percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    elapsed_seconds: float | None = Field(default=None, ge=0.0)
+    eta_seconds: float | None = Field(default=None, ge=0.0)
+    message: str = ""
+
+
 class JobProgress(BaseModel):
-    """Structured progress snapshot."""
+    """Structured progress snapshot.
+
+    Extra fields are optional so older ``job.json`` records still load.
+    """
 
     percent: float = Field(default=0.0, ge=0.0, le=100.0)
     stage: str = ""
     message: str = ""
+    elapsed_seconds: float | None = Field(default=None, ge=0.0)
+    eta_seconds: float | None = Field(default=None, ge=0.0)
+    step_percent: float | None = Field(default=None, ge=0.0, le=100.0)
+    steps: list[JobStepProgress] = Field(default_factory=list)
 
 
 class JobError(BaseModel):

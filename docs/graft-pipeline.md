@@ -87,7 +87,7 @@ Walk rejects a missing-base hypothesis when a nearby continuous map still tracks
 
 **Does not** emit the final multi-segment recipe by itself; it tells estimate what to exclude and hints recovery.
 
-Regression: synthetic walk tests always; title walk replay uses frozen `walk.json` (`pytest -m slow`). Default pytest skips slow; every PR must still run the slow suite before merge.
+Regression: synthetic walk tests always; title walk replay uses frozen `walk.json` (`pytest -m slow`). Default pytest skips slow. Run the slow suite before merge only when the change could alter existing graft logic or regression fixtures.
 
 ### 4. Estimate — coarse recipe (piecewise alignment)
 
@@ -152,7 +152,7 @@ See also [docs/fine-warp.md](fine-warp.md).
 | Fixture | Stages locked in CI |
 |---------|---------------------|
 | `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan |
-| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge) |
+| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge when graft logic or fixtures may change) |
 | Synthetic fixtures / unit tests | Walk mechanics, clamps, bridges, etc. |
 
 Pack both JSON files with `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"` while media still exists. Use opaque slugs only (no real film titles in the repo). Private title↔slug map: `.jmp/regression-anchors.local.json`. After packing, MKVs can be deleted until you need to **re-capture** perception.

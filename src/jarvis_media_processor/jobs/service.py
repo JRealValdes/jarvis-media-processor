@@ -6,7 +6,11 @@ from pathlib import Path
 
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.jobs.models import JobParams, JobRecord, JobState
-from jarvis_media_processor.jobs.pipeline import default_idempotency_key, run_graft_pipeline
+from jarvis_media_processor.jobs.pipeline import (
+    ProgressCallback,
+    default_idempotency_key,
+    run_graft_pipeline,
+)
 from jarvis_media_processor.jobs.store import JobStore
 
 
@@ -38,6 +42,7 @@ def submit_and_run(
     cleanup_workspace_on_success: bool | None = None,
     settings: Settings | None = None,
     store: JobStore | None = None,
+    on_progress: ProgressCallback | None = None,
 ) -> JobRecord:
     """Create a job (honoring idempotency) and run the graft pipeline."""
     cfg = settings or get_settings()
@@ -106,6 +111,7 @@ def submit_and_run(
         job_store,
         settings=cfg,
         cleanup_workspace_on_success=cleanup,
+        on_progress=on_progress,
     )
 
 

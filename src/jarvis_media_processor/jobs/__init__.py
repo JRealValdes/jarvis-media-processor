@@ -6,6 +6,8 @@ from jarvis_media_processor.jobs.models import (
     JobProgress,
     JobRecord,
     JobState,
+    JobStepProgress,
+    JobStepStatus,
 )
 from jarvis_media_processor.jobs.service import (
     cancel_job,
@@ -21,6 +23,8 @@ __all__ = [
     "JobProgress",
     "JobRecord",
     "JobState",
+    "JobStepProgress",
+    "JobStepStatus",
     "JobStore",
     "JobStoreError",
     "cancel_job",

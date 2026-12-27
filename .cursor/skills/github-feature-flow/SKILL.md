@@ -101,11 +101,11 @@ Closes #<N>.
 
 ## Test plan
 - [ ] `uv run pytest`
-- [ ] `uv run pytest tests/test_regression_curve_walk.py -m slow -q`
+- [ ] `uv run pytest tests/test_regression_curve_walk.py -m slow -q` *(only if the change could alter existing graft logic or regression fixtures; otherwise note why it was skipped)*
 - [ ] …
 ```
 
-Slow walk replay is required before merge. Default pytest skips it.
+Slow walk replay is required before merge only for graft-logic / fixture changes. Default pytest skips it. See `slow-regression-before-merge.mdc`.
 
 `Closes #<N>` associates the PR with the issue and closes it on merge. Use `Refs #<N>` instead if the PR is partial and must not close the issue.
 

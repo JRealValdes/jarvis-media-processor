@@ -144,6 +144,8 @@ uv run jmp job list
 uv run jmp job cancel <job-id>
 ```
 
+`jmp job submit` prints live step progress (`%` / elapsed / ETA). The same snapshot is stored in `job.json` and in `progress.json` / `progress.log` under the job directory, so status remains readable if the terminal capture truncates. Disable the live summary with `--no-progress`.
+
 After mux, jobs may run **`optimize`** when the output is over the size threshold (default 6 GiB) and the video is not already an efficient HEVC/AV1/VP9 encode. Disable per job with `--no-optimize`, or globally with `JMP_JOBS_OPTIMIZE_AFTER_MUX=false`.
 
 ### Batch / folder workflows
@@ -256,7 +258,7 @@ uv run jmp optimize-assess path/to/big.mkv
 uv run jmp optimize-assess path/to/big.mkv --profile compact
 ```
 
-Live percent / ETA prints on stderr while encoding (disable with `--no-progress`). Omit `--keep-audio` / `--keep-subs` to keep every track of that kind. CRF and audio encoder defaults are under `JMP_OPTIMIZE_*` (see `.env.example`).
+Live percent / ETA prints on stderr while encoding (disable with `--no-progress`). Interactive terminals rewrite one line; captured / non-TTY streams emit newline heartbeats so a 1 MiB stderr cap cannot freeze the only progress view. The latest snapshot is also written under `JMP_WORK_DIR/progress/optimize/`. Omit `--keep-audio` / `--keep-subs` to keep every track of that kind. CRF and audio encoder defaults are under `JMP_OPTIMIZE_*` (see `.env.example`).
 `jmp optimize-assess` provides a heuristic preflight score and estimated reduction range; it is guidance, not an exact final-size prediction. Pass `--profile compact` to score against the compact size target.
 
 `compact` is optional and does **not** replace `archive`. Use it when the goal is a small library file that still looks good on a TV, not a near-transparent copy of the source. Prefer `--keep-audio` / `--keep-subs` so extra dubs and PGS tracks do not dominate the size. Softsubs stay unburned. Re-encodes keep 10-bit/HDR signalling when the source has it; Dolby Vision RPU may be dropped. If a compact source already looks good, keep it rather than re-encoding a fatter multiplex (second-generation loss). Details: [docs/optimize-compact.md](docs/optimize-compact.md).

@@ -1,5 +1,9 @@
 """Output MKV generation, muxing, and optimize/compress."""
 
+from jarvis_media_processor.output.live_progress import (
+    LiveProgressPrinter,
+    eta_seconds_from_percent,
+)
 from jarvis_media_processor.output.mux import (
     MkvmergeNotFoundError,
     OutputPathError,
@@ -18,17 +22,15 @@ from jarvis_media_processor.output.optimize import (
     OptimizeDecision,
     OptimizePotentialAssessment,
     OptimizePotentialLevel,
-    OptimizeProgress,
     OptimizeProfile,
+    OptimizeProgress,
     OptimizeSpecError,
-    assess_optimize_potential,
     SelectedStreams,
+    assess_optimize_potential,
     build_optimize_command,
     compact_maxrate_for,
     compact_target_video_bitrate_bps,
     estimate_video_bitrate_bps,
-    source_is_10bit,
-    source_is_hdr,
     format_optimize_progress_line,
     optimize_mkv,
     parse_ffmpeg_speed,
@@ -37,9 +39,12 @@ from jarvis_media_processor.output.optimize import (
     progress_from_ffmpeg_fields,
     select_streams,
     should_optimize_output,
+    source_is_10bit,
+    source_is_hdr,
 )
 
 __all__ = [
+    "LiveProgressPrinter",
     "OptimizeDecision",
     "OptimizePotentialAssessment",
     "OptimizePotentialLevel",
@@ -61,6 +66,7 @@ __all__ = [
     "build_remux_softsubs_command",
     "build_remux_softsubs_mkvmerge_command",
     "estimate_video_bitrate_bps",
+    "eta_seconds_from_percent",
     "format_optimize_progress_line",
     "mux_mkv",
     "optimize_mkv",

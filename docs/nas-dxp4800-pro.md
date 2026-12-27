@@ -130,7 +130,7 @@ uv run jmp optimize ... --profile balanced
 uv run jmp optimize ... --profile balanced 2>&1 | tee /volume1/nvme/jmp-work/mario-balanced.log
 ```
 
-Issue #97 tracks better progress sidecars; until then, `tmux` + `tee` + watching output file size is enough:
+`jmp optimize` writes the latest percent / speed / ETA under `JMP_WORK_DIR/progress/optimize/`. Captured terminals also get newline heartbeats. `tmux` + `tee` + watching output file size is still useful:
 
 ```bash
 watch -n 30 'ls -lh /volume1/nvme/jmp-inbox/*.balanced.mkv 2>/dev/null; df -h /volume1/nvme'
