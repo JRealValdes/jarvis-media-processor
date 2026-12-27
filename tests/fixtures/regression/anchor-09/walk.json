@@ -83421,30 +83421,11 @@
       "phash": "8080008000800080"
     }
   ],
-  "expected_unrelated_donor_intervals": [
-    {
-      "start": 3952.0799999999986,
-      "end": 4014.9199999999987,
-      "timeline": "donor",
-      "reason": "curve_break_surplus_donor"
-    }
-  ],
-  "expected_missing_base_intervals": [
-    {
-      "start": 3998.0,
-      "end": 4068.0,
-      "timeline": "base",
-      "reason": "curve_break_missing_base"
-    },
-    {
-      "start": 5678.0,
-      "end": 5698.0,
-      "timeline": "base",
-      "reason": "curve_break_missing_base"
-    }
-  ],
+  "expected_unrelated_donor_intervals": [],
+  "expected_missing_base_intervals": [],
   "notes": [
     "Packed alongside skeleton.json for slow/nightly curve-walk replay.",
-    "expected_* intervals match activity_sync inputs (pre-bridge)."
+    "expected_* intervals match current curve-walk replay after continuity / title-lock vetoes.",
+    "skeleton.json still freezes the previous pre-bridge exclusions as estimate inputs."
   ]
 }

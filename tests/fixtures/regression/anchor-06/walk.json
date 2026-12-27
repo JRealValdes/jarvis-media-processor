@@ -38087,16 +38087,11 @@
       "end": 208.0,
       "timeline": "base",
       "reason": "leading_missing_base"
-    },
-    {
-      "start": 3104.0,
-      "end": 3134.0,
-      "timeline": "base",
-      "reason": "curve_break_missing_base"
     }
   ],
   "notes": [
     "Packed alongside skeleton.json for slow/nightly curve-walk replay.",
-    "expected_* intervals match activity_sync inputs (pre-bridge)."
+    "expected_* intervals match current curve-walk replay after continuity / title-lock vetoes.",
+    "skeleton.json still freezes the previous pre-bridge exclusions as estimate inputs."
   ]
 }

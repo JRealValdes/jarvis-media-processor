@@ -6,10 +6,20 @@ import numpy as np
 import pytest
 
 from jarvis_media_processor.alignment.curve_walk import (
+    _continuous_map_recovers_in_span,
     _continuous_map_supported_by_frames,
+    _maps_picture_support_base_span,
+    _maps_picture_support_donor_gap,
+    _best_activity_map_near,
+    _best_tracking_continuity_map,
+    _map_tracks_at_break,
+    _title_lock_recovers_after_resume,
+    _updated_title_lock_after_refine,
+    _picture_grid_supports_base_span,
     _find_forward_missing,
     _find_forward_surplus,
     _missing_gap_credible,
+    _retract_false_missing_catchup,
     find_initial_lock,
     surplus_resume_credible,
     walk_activity_curves,
@@ -821,3 +831,556 @@ def test_apply_unrelated_does_not_carve_piecewise_diagnostic_gaps() -> None:
     # Trusted carve list stays empty; diagnostics are not promoted to exclusions.
     assert doc.unrelated_donor_intervals == []
     assert any("diagnostic" in n.lower() or "not carved" in n.lower() for n in doc.notes)
+
+
+def test_find_forward_missing_still_accepts_sustained_frame_resume() -> None:
+    """A real picture-backed cut remains detectable after continuity checks."""
+    base, donor = _shared_then_base_gap(gap=32)
+    resume_base = 72.0
+
+    def frames_ok(base_t: float, donor_t: float) -> bool:
+        return abs(base_t - resume_base) <= 2.0 and abs(donor_t - 40.0) <= 3.0
+
+    hit = _find_forward_missing(
+        base,
+        donor,
+        break_base=38.0,
+        break_donor=38.0,
+        speed=1.0,
+        offset=0.0,
+        half_window=5.0,
+        period=1.0,
+        min_score=0.25,
+        min_missing_seconds=6.0,
+        max_ahead=80.0,
+        confirm_seconds=6.0,
+        hop_seconds=1.0,
+        frame_confirm=frames_ok,
+    )
+    assert hit is not None
+    assert hit[0] - 38.0 >= 30.0
+
+
+def _shared_low_activity_dip(
+    *,
+    length: int = 220,
+    dip_start: int = 80,
+    dip_end: int = 150,
+) -> tuple[ActivityEnvelope, ActivityEnvelope]:
+    """Shared pulse train with a quiet correlated dialogue stretch."""
+    values = np.zeros(length, dtype=np.float64)
+    for i in range(2, length - 2, 4):
+        values[i] = 1.0
+        values[i + 1] = 0.4
+    for i in range(dip_start, dip_end):
+        values[i] = 0.04 if (i % 5) else 0.08
+    times = np.arange(length, dtype=np.float64)
+    base = ActivityEnvelope(times=times, values=values.copy(), sample_period=1.0)
+    donor = ActivityEnvelope(times=times.copy(), values=values.copy(), sample_period=1.0)
+    return base, donor
+
+
+def test_retract_false_missing_catchup_restores_pre_break_map() -> None:
+    """Surplus that restores the pre-missing map is a catch-up, not an ad."""
+    unrelated = [
+        TimelineInterval(
+            start=10.0,
+            end=20.0,
+            timeline="donor",
+            reason="curve_break_surplus_donor",
+        )
+    ]
+    missing = [
+        TimelineInterval(
+            start=100.0,
+            end=160.0,
+            timeline="base",
+            reason="curve_break_missing_base",
+        )
+    ]
+    notes: list[str] = []
+    pending = {
+        "resume_base": 160.0,
+        "missing_gap": 80.0,
+        "pre_speed": 1.0,
+        "pre_offset": 0.0,
+        "unrelated_len": 0,
+        "missing_len": 1,
+    }
+    restored = _retract_false_missing_catchup(
+        pending,
+        base_time=180.0,
+        speed=1.0,
+        offset=0.0,
+        unrelated=unrelated,
+        missing_base=missing,
+        notes=notes,
+    )
+    assert restored == (1.0, 0.0)
+    assert missing == []
+    assert unrelated == []
+    assert any("Retracted missing" in n for n in notes)
+
+
+def test_retract_false_missing_catchup_keeps_late_real_surplus() -> None:
+    """A surplus long after a missing resume is not treated as catch-up."""
+    unrelated = [
+        TimelineInterval(
+            start=10.0,
+            end=20.0,
+            timeline="donor",
+            reason="curve_break_surplus_donor",
+        )
+    ]
+    missing = [
+        TimelineInterval(
+            start=100.0,
+            end=160.0,
+            timeline="base",
+            reason="curve_break_missing_base",
+        )
+    ]
+    pending = {
+        "resume_base": 160.0,
+        "missing_gap": 80.0,
+        "pre_speed": 1.0,
+        "pre_offset": 0.0,
+        "unrelated_len": 0,
+        "missing_len": 1,
+    }
+    restored = _retract_false_missing_catchup(
+        pending,
+        base_time=320.0,
+        speed=1.0,
+        offset=0.0,
+        unrelated=unrelated,
+        missing_base=missing,
+        notes=[],
+    )
+    assert restored is None
+    assert len(missing) == 1
+    assert len(unrelated) == 1
+
+
+def test_continuous_map_recovers_after_low_activity_dip() -> None:
+    base, donor = _shared_low_activity_dip()
+    assert _continuous_map_recovers_in_span(
+        base,
+        donor,
+        base_start=80.0,
+        base_end=170.0,
+        maps=[(1.0, 0.0)],
+        half_window=6.0,
+        period=1.0,
+        hop=2.0,
+        min_score=0.25,
+        confirm_seconds=6.0,
+    )
+
+
+def test_continuous_map_does_not_recover_inside_real_missing() -> None:
+    base, donor = _shared_then_base_gap(gap=32)
+    assert not _continuous_map_recovers_in_span(
+        base,
+        donor,
+        base_start=40.0,
+        base_end=72.0,
+        maps=[(1.0, 0.0)],
+        half_window=5.0,
+        period=1.0,
+        hop=1.0,
+        min_score=0.25,
+        confirm_seconds=3.0,
+    )
+
+
+def test_curve_walk_low_activity_dip_is_not_missing_or_surplus() -> None:
+    """Quiet shared dialogue must not be carved as missing-base or surplus."""
+    base, donor = _shared_low_activity_dip()
+
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    result = walk_activity_curves(
+        base,
+        donor,
+        half_window=6.0,
+        hop_seconds=2.0,
+        min_score=0.25,
+        break_score=0.18,
+        confirm_seconds=6.0,
+        min_surplus_seconds=8.0,
+        max_surplus_seconds=80.0,
+        missing_base_fill_seconds=3.0,
+        frame_confirm=frames_true_map,
+    )
+    assert not any(
+        (s.end - s.start) >= 8.0 for s in result.missing_base_intervals
+    ), (
+        f"unexpected missing={[(s.start, s.end) for s in result.missing_base_intervals]}; "
+        f"notes={result.notes[-20:]}"
+    )
+    assert not any(
+        (s.end - s.start) >= 8.0 for s in result.unrelated_donor_intervals
+    ), (
+        f"unexpected surplus={[(s.start, s.end) for s in result.unrelated_donor_intervals]}; "
+        f"notes={result.notes[-20:]}"
+    )
+
+
+def test_maps_picture_support_detects_continuous_shared_span() -> None:
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    assert _maps_picture_support_base_span(
+        frames_true_map,
+        maps=[(1.0, 0.0), (0.92, 20.0)],
+        base_start=80.0,
+        base_end=150.0,
+        hop=2.0,
+    )
+    assert _maps_picture_support_donor_gap(
+        frames_true_map,
+        maps=[(1.0, 0.0)],
+        donor_gap_start=80.0,
+        donor_gap_end=140.0,
+        hop=2.0,
+    )
+
+
+def test_maps_picture_support_rejects_held_or_jumped_map() -> None:
+    def frames_held(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - 80.0) <= 1.5
+
+    assert not _maps_picture_support_base_span(
+        frames_held,
+        maps=[(1.0, 0.0)],
+        base_start=80.0,
+        base_end=150.0,
+        hop=2.0,
+    )
+    assert not _maps_picture_support_donor_gap(
+        frames_held,
+        maps=[(1.0, 0.0)],
+        donor_gap_start=90.0,
+        donor_gap_end=140.0,
+        hop=2.0,
+    )
+
+
+def test_best_activity_map_near_recovers_slipped_donor() -> None:
+    times = np.arange(220, dtype=np.float64)
+    values = np.sin(times * 0.37) + 0.35 * np.sin(times * 0.11)
+    base = ActivityEnvelope(times=times, values=values.copy(), sample_period=1.0)
+    donor = ActivityEnvelope(times=times.copy(), values=values.copy(), sample_period=1.0)
+    speed, offset = _best_activity_map_near(
+        base,
+        donor,
+        base_time=40.0,
+        donor_guess=52.0,
+        speed=1.0,
+        half_window=6.0,
+        period=1.0,
+        radius=20,
+    )
+    assert speed == pytest.approx(1.0)
+    assert offset == pytest.approx(0.0, abs=1.5)
+
+
+def test_picture_grid_supports_slipped_continuous_map() -> None:
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    assert _picture_grid_supports_base_span(
+        frames_true_map,
+        speed=0.92,
+        title_speed=1.0,
+        break_base=80.0,
+        break_donor=98.0,
+        base_end=140.0,
+        hop=2.0,
+    )
+    assert not _picture_grid_supports_base_span(
+        lambda _b, _d: False,
+        speed=1.0,
+        title_speed=1.0,
+        break_base=80.0,
+        break_donor=80.0,
+        base_end=140.0,
+        hop=2.0,
+    )
+
+
+def test_curve_walk_rejects_missing_when_frames_support_continuous_map() -> None:
+    """A picture-continuous shared span is not missing-base, even after a dip."""
+    base, donor = _shared_low_activity_dip()
+
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    result = walk_activity_curves(
+        base,
+        donor,
+        half_window=6.0,
+        hop_seconds=2.0,
+        min_score=0.25,
+        break_score=0.18,
+        confirm_seconds=6.0,
+        min_surplus_seconds=8.0,
+        max_surplus_seconds=80.0,
+        missing_base_fill_seconds=3.0,
+        frame_confirm=frames_true_map,
+    )
+    assert not any(
+        (s.end - s.start) >= 8.0 for s in result.missing_base_intervals
+    ), (
+        f"unexpected missing={[(s.start, s.end) for s in result.missing_base_intervals]}; "
+        f"notes={result.notes[-20:]}"
+    )
+
+
+def test_curve_walk_suppresses_leftover_missing_after_continuity_reject() -> None:
+    """A shifted island of a rejected shared span must not be carved later."""
+    base, donor = _shared_low_activity_dip()
+
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    result = walk_activity_curves(
+        base,
+        donor,
+        half_window=6.0,
+        hop_seconds=2.0,
+        min_score=0.25,
+        break_score=0.18,
+        confirm_seconds=6.0,
+        min_surplus_seconds=8.0,
+        max_surplus_seconds=80.0,
+        missing_base_fill_seconds=3.0,
+        frame_confirm=frames_true_map,
+    )
+    assert not any(
+        (s.end - s.start) >= 8.0 for s in result.missing_base_intervals
+    ), (
+        f"unexpected missing={[(s.start, s.end) for s in result.missing_base_intervals]}; "
+        f"notes={result.notes[-20:]}"
+    )
+    assert any("Rejected missing" in note for note in result.notes) or not any(
+        "Missing base" in note for note in result.notes
+    )
+    if any("Rejected missing" in note for note in result.notes):
+        assert not any("Missing base" in note for note in result.notes)
+
+
+def test_best_tracking_continuity_map_prefers_recovered_title_lock() -> None:
+    """A drifted guess should snap back to the title map that still tracks."""
+    base, donor = _shared_low_activity_dip()
+
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    recovered = _best_tracking_continuity_map(
+        base,
+        donor,
+        maps=[(1.0, 0.0), (0.92, 18.0), (1.0, 12.0)],
+        base_start=80.0,
+        base_end=150.0,
+        half_window=6.0,
+        period=1.0,
+        hop=2.0,
+        min_score=0.25,
+        confirm_seconds=6.0,
+        frame_confirm=frames_true_map,
+        break_donor=98.0,
+        title_speed=1.0,
+    )
+    assert recovered is not None
+    assert recovered[0] == pytest.approx(1.0)
+    assert recovered[1] == pytest.approx(0.0, abs=1.5)
+    assert (
+        _best_tracking_continuity_map(
+            base,
+            donor,
+            maps=[(0.92, 40.0)],
+            base_start=80.0,
+            base_end=150.0,
+            half_window=6.0,
+            period=1.0,
+            hop=2.0,
+            min_score=0.25,
+            confirm_seconds=6.0,
+            frame_confirm=lambda _b, _d: False,
+            break_donor=120.0,
+            title_speed=1.0,
+        )
+        is None
+    )
+    assert _map_tracks_at_break(
+        base,
+        donor,
+        speed=1.0,
+        offset=0.0,
+        break_base=40.0,
+        half_window=6.0,
+        period=1.0,
+        min_score=0.25,
+    )
+    assert not _map_tracks_at_break(
+        base,
+        donor,
+        speed=0.92,
+        offset=40.0,
+        break_base=80.0,
+        half_window=6.0,
+        period=1.0,
+        min_score=0.25,
+    )
+
+
+def test_curve_walk_keeps_real_missing_when_frames_do_not_support_map() -> None:
+    """A real base-only scene stays missing when picture does not track through it."""
+    base, donor = _shared_then_base_gap(gap=32)
+
+    def frames_after_cut(base_t: float, donor_t: float) -> bool:
+        if base_t < 40.0:
+            return abs(donor_t - base_t) <= 1.5
+        if base_t >= 72.0:
+            return abs(donor_t - (base_t - 32.0)) <= 1.5
+        return False
+
+    result = walk_activity_curves(
+        base,
+        donor,
+        half_window=5.0,
+        hop_seconds=1.0,
+        min_score=0.25,
+        break_score=0.18,
+        confirm_seconds=3.0,
+        min_surplus_seconds=8.0,
+        max_surplus_seconds=40.0,
+        missing_base_fill_seconds=3.0,
+        frame_confirm=frames_after_cut,
+    )
+    assert result.missing_base_intervals, (
+        f"expected missing-base; notes={result.notes[-20:]}"
+    )
+    assert any(s.end - s.start >= 8.0 for s in result.missing_base_intervals)
+
+
+def test_updated_title_lock_keeps_healthy_offset_across_slip_and_wander() -> None:
+    """A wandered donor time must not replace the last healthy title lock."""
+    assert _updated_title_lock_after_refine(
+        title_speed=0.96,
+        title_offset=-2.96,
+        speed=0.96,
+        offset=-2.40,
+        base_time=2784.0,
+    ) == (0.96, -2.40)
+    assert _updated_title_lock_after_refine(
+        title_speed=0.96,
+        title_offset=-2.96,
+        speed=0.96,
+        offset=11.20,
+        base_time=2784.0,
+    ) == (0.96, -2.96)
+    assert _updated_title_lock_after_refine(
+        title_speed=0.96,
+        title_offset=-2.96,
+        speed=1.08,
+        offset=-320.88,
+        base_time=2666.0,
+    ) == (0.96, -2.96)
+    assert _updated_title_lock_after_refine(
+        title_speed=0.96,
+        title_offset=-4.16,
+        speed=1.04,
+        offset=-280.80,
+        base_time=3466.0,
+    ) == (0.96, -4.16)
+    # PAL titles often open at 1.0 and later settle onto 0.96.
+    settled = _updated_title_lock_after_refine(
+        title_speed=1.0,
+        title_offset=0.0,
+        speed=0.96,
+        offset=6.48,
+        base_time=162.0,
+    )
+    assert settled[0] == pytest.approx(0.96)
+    assert settled[1] == pytest.approx(6.48)
+
+
+def _unique_shared_low_activity_dip(
+    *,
+    length: int = 220,
+    dip_start: int = 80,
+    dip_end: int = 150,
+) -> tuple[ActivityEnvelope, ActivityEnvelope]:
+    """Shared unique envelope with a quiet correlated stretch."""
+    times = np.arange(length, dtype=np.float64)
+    values = 0.55 + 0.35 * np.sin(times * 0.37) + 0.15 * np.sin(times * 1.13)
+    values = np.clip(values, 0.05, 1.0)
+    values[dip_start:dip_end] *= 0.08
+    base = ActivityEnvelope(times=times, values=values.copy(), sample_period=1.0)
+    donor = ActivityEnvelope(times=times.copy(), values=values.copy(), sample_period=1.0)
+    return base, donor
+
+
+def test_title_lock_recovers_after_slipped_low_activity_dip() -> None:
+    """After a quiet shared stretch, the remembered title lock rematches."""
+    base, donor = _unique_shared_low_activity_dip()
+
+    def frames_true_map(base_t: float, donor_t: float) -> bool:
+        return abs(donor_t - base_t) <= 1.5
+
+    assert _title_lock_recovers_after_resume(
+        base,
+        donor,
+        title_speed=1.0,
+        title_offset=0.0,
+        current_speed=1.0,
+        current_offset=12.0,
+        resume_base=156.0,
+        half_window=6.0,
+        period=1.0,
+        min_score=0.25,
+        frame_confirm=frames_true_map,
+    )
+    assert not _title_lock_recovers_after_resume(
+        base,
+        donor,
+        title_speed=1.0,
+        title_offset=0.0,
+        current_speed=1.0,
+        current_offset=0.0,
+        resume_base=156.0,
+        half_window=6.0,
+        period=1.0,
+        min_score=0.25,
+        frame_confirm=frames_true_map,
+    )
+
+
+def test_title_lock_does_not_recover_after_real_missing() -> None:
+    """A real cut leaves the pre-break title lock desynced at resume."""
+    base, donor = _shared_then_base_gap(gap=32)
+
+    def frames_after_cut(base_t: float, donor_t: float) -> bool:
+        if base_t < 40.0:
+            return abs(donor_t - base_t) <= 1.5
+        if base_t >= 72.0:
+            return abs(donor_t - (base_t - 32.0)) <= 1.5
+        return False
+
+    assert not _title_lock_recovers_after_resume(
+        base,
+        donor,
+        title_speed=1.0,
+        title_offset=0.0,
+        current_speed=1.0,
+        current_offset=0.0,
+        resume_base=72.0,
+        half_window=5.0,
+        period=1.0,
+        min_score=0.25,
+        frame_confirm=frames_after_cut,
+    )
