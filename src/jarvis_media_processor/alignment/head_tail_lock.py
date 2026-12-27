@@ -1443,14 +1443,19 @@ def alignment_from_head_tail_lock(
         else SyncStrategyLevel.CONSTANT_SPEED
     )
     user_pinned = str(result.status).startswith("user_")
+    auto_linear = str(result.status).startswith("auto_linear")
     notes = [
         (
             "User-pinned head/tail lock; dense curve-walk skipped."
             if user_pinned
             else (
-                "Strategy-0 head/tail lock forced; dense curve-walk skipped."
-                if force and not result.accepted
-                else "Strategy-0 head/tail lock accepted; dense curve-walk skipped."
+                "Automatic linear head/tail lock; dense curve-walk skipped."
+                if auto_linear and (result.accepted or force)
+                else (
+                    "Strategy-0 head/tail lock forced; dense curve-walk skipped."
+                    if force and not result.accepted
+                    else "Strategy-0 head/tail lock accepted; dense curve-walk skipped."
+                )
             )
         ),
         *result.notes,
@@ -1477,6 +1482,7 @@ def alignment_from_head_tail_lock(
             "head_tail_lock": 1,
             "head_tail_forced": int(bool(force and not result.accepted)),
             "head_tail_user_pinned": int(user_pinned),
+            "head_tail_auto_linear": int(auto_linear),
             "head_tail_status": result.status,
             "head_tail_probe_ok_ratio": float(result.probe_ok_ratio),
             "head_tail_surplus_spans": len(result.surplus_donor),

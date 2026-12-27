@@ -86,6 +86,16 @@ def schedule_plan(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -99,6 +109,7 @@ def schedule_plan(
             retry=retry,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             fine_warp=not skip_fine_warp,
         )
     except (OSError, ValueError) as exc:
@@ -165,6 +176,16 @@ def schedule_tick(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -184,6 +205,7 @@ def schedule_tick(
             dry_run=dry_run,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             fine_warp=not skip_fine_warp,
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,
@@ -260,6 +282,16 @@ def schedule_loop(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
@@ -281,6 +313,7 @@ def schedule_loop(
             dry_run=dry_run,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             fine_warp=not skip_fine_warp,
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,

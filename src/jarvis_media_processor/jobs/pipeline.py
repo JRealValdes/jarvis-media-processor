@@ -175,6 +175,7 @@ def run_graft_pipeline(
             settings=cfg,
             use_video=params.use_video,
             force_head_tail_lock=params.force_head_tail_lock,
+            auto_linear_lock=params.auto_linear_lock,
             user_head_tail_locks=parse_user_head_tail_locks(
                 head_base=params.head_lock_base,
                 head_donor=params.head_lock_donor,
@@ -394,6 +395,7 @@ def default_idempotency_key(
     use_video: bool,
     fine_warp: bool,
     force_head_tail_lock: bool = False,
+    auto_linear_lock: bool = False,
     head_lock_base: float | None = None,
     head_lock_donor: float | None = None,
     tail_lock_base: float | None = None,
@@ -422,6 +424,8 @@ def default_idempotency_key(
     ]
     if force_head_tail_lock:
         parts.append("force_head_tail=1")
+    if auto_linear_lock:
+        parts.append("auto_linear=1")
     if any(
         v is not None
         for v in (head_lock_base, head_lock_donor, tail_lock_base, tail_lock_donor)

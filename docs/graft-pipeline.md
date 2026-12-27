@@ -63,7 +63,11 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 
 Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp and post-export audit still run.
 
+If appearance-based strategy-0 misses or rejects, align tries an automatic linear lock: correlate activity envelopes for the line of maximum coincidence, place head and tail locks on that prediction, then probe the interior. If the two-point refit drifts from that activity line, the recipe keeps the activity line. High cross-version pHash distance does not veto a strong activity lock. Recuts that do not follow one line still fall back to the dense pipeline.
+
 Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `--force-head-tail-lock` to emit the head/tail (start/end) recipe even when strategy-0 would fall back. If no usable map can be built, the command fails instead of silently using the dense pipeline.
+
+`--auto-linear-lock` (align / job / batch / schedule) skips appearance-based lock search and uses the activity-coincidence line directly. That is the unattended path when many files need the same kind of straight-line map without per-title timestamps. User-pinned locks stay the override when both are present.
 
 Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration.
 

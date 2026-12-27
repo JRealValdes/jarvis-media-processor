@@ -15,6 +15,9 @@ from jarvis_media_processor.alignment.activity_sync import (
     estimate_speed_offset_activity,
 )
 from jarvis_media_processor.alignment.audio_refine import refine_alignment_audio_offset
+from jarvis_media_processor.alignment.auto_linear_lock import (
+    evaluate_auto_linear_lock_from_report,
+)
 from jarvis_media_processor.alignment.curve_walk import CurveLock
 from jarvis_media_processor.alignment.estimate import (
     ChunkTimingHint,
@@ -35,6 +38,7 @@ from jarvis_media_processor.alignment.evidence import (
 )
 from jarvis_media_processor.alignment.head_tail_lock import (
     HeadTailLockError,
+    HeadTailLockResult,
     UserHeadTailLockSpec,
     alignment_from_head_tail_lock,
     evaluate_head_tail_lock_from_report,
@@ -494,6 +498,35 @@ def _activity_pairs_from_report(
     return pairs, sync, unrelated, missing_base, list(walk.locks), walk_notes
 
 
+def _automatic_head_tail_lock(
+    report: object,
+    *,
+    auto_linear_lock: bool,
+) -> HeadTailLockResult:
+    """Choose appearance strategy-0, then the line-first automatic lock."""
+    if auto_linear_lock:
+        return evaluate_auto_linear_lock_from_report(report)
+    lock = evaluate_head_tail_lock_from_report(report)
+    if lock.accepted:
+        return lock
+    linear = evaluate_auto_linear_lock_from_report(report)
+    if linear.accepted:
+        linear.notes = [
+            f"Strategy-0 head/tail lock fallback ({lock.status}).",
+            *lock.notes,
+            *linear.notes,
+        ]
+        return linear
+    if linear.speed is not None and lock.speed is None:
+        linear.notes = [
+            f"Strategy-0 head/tail lock fallback ({lock.status}).",
+            *lock.notes,
+            *linear.notes,
+        ]
+        return linear
+    return lock
+
+
 def detect_alignment(
     base_path: Path | str,
     donor_path: Path | str,
@@ -505,6 +538,7 @@ def detect_alignment(
     donor_match_stream_index: int | None = None,
     same_language_audio: bool = False,
     force_head_tail_lock: bool = False,
+    auto_linear_lock: bool = False,
     user_head_tail_locks: UserHeadTailLockSpec | None = None,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
@@ -521,6 +555,8 @@ def detect_alignment(
         same_language_audio: When True, do not downweight audio landmarks vs visual.
         force_head_tail_lock: If True, emit the head/tail (start/end) lock recipe
             even when strategy-0 would fall back, provided a map can be built.
+        auto_linear_lock: If True, skip appearance-based lock search and fit the
+            automatic activity-coincidence line, then place head/tail locks on it.
         user_head_tail_locks: Optional user-pinned head/tail times. When set,
             strategy-0 uses those locks (optionally snapped to a unique shot cut)
             and skips automatic lock search.
@@ -531,6 +567,8 @@ def detect_alignment(
     cfg = settings or get_settings()
     if force_head_tail_lock and not use_video:
         raise RuntimeError("force_head_tail_lock requires visual perception")
+    if auto_linear_lock and not use_video:
+        raise RuntimeError("auto_linear_lock requires visual perception")
     if user_head_tail_locks is not None and not use_video:
         raise RuntimeError("user head/tail locks require visual perception")
     if user_head_tail_locks is not None:
@@ -589,7 +627,10 @@ def detect_alignment(
                             f"({lock.status})."
                         )
                 else:
-                    lock = evaluate_head_tail_lock_from_report(report)
+                    lock = _automatic_head_tail_lock(
+                        report,
+                        auto_linear_lock=auto_linear_lock,
+                    )
                     cheap = alignment_from_head_tail_lock(
                         lock,
                         base_duration=float(base_audio.duration_seconds),
@@ -625,7 +666,11 @@ def detect_alignment(
                         else (
                             "Dense visual matching skipped after forced head/tail lock."
                             if force_head_tail_lock and not lock.accepted
-                            else "Dense visual matching skipped after strategy-0 accept."
+                            else (
+                                "Dense visual matching skipped after automatic linear lock."
+                                if str(lock.status).startswith("auto_linear")
+                                else "Dense visual matching skipped after strategy-0 accept."
+                            )
                         )
                     )
                     cheap.notes = list(cheap.notes) + [
@@ -644,7 +689,11 @@ def detect_alignment(
                     f"Strategy-0 head/tail lock fallback ({lock.status}).",
                     *lock.notes,
                 ]
-            elif force_head_tail_lock or user_head_tail_locks is not None:
+            elif (
+                force_head_tail_lock
+                or auto_linear_lock
+                or user_head_tail_locks is not None
+            ):
                 raise RuntimeError(
                     "Head/tail lock needs sampled base and donor frames."
                 )
@@ -691,7 +740,11 @@ def detect_alignment(
                     encoding="utf-8",
                 )
         except Exception as exc:  # noqa: BLE001 - video is optional evidence
-            if force_head_tail_lock or user_head_tail_locks is not None:
+            if (
+                force_head_tail_lock
+                or auto_linear_lock
+                or user_head_tail_locks is not None
+            ):
                 raise
             logger.warning("Visual matching skipped: %s", exc)
 

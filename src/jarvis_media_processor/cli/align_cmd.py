@@ -76,6 +76,16 @@ def align_command(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     head_lock_base: Annotated[
         float | None,
         typer.Option(
@@ -182,6 +192,7 @@ def align_command(
             donor_match_stream_index=donor_idx,
             same_language_audio=same_language,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             user_head_tail_locks=user_locks,
         )
     except MediaFileNotFoundError as exc:
