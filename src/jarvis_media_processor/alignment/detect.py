@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -540,6 +541,7 @@ def detect_alignment(
     force_head_tail_lock: bool = False,
     auto_linear_lock: bool = False,
     user_head_tail_locks: UserHeadTailLockSpec | None = None,
+    on_progress: Callable[[float, str], None] | None = None,
 ) -> AlignmentDocument:
     """Analyze base/donor media and emit an escalating alignment document.
 
@@ -560,6 +562,7 @@ def detect_alignment(
         user_head_tail_locks: Optional user-pinned head/tail times. When set,
             strategy-0 uses those locks (optionally snapped to a unique shot cut)
             and skips automatic lock search.
+        on_progress: Optional ``(percent, message)`` callback for align substeps.
 
     Returns:
         ``AlignmentDocument`` written under ``workspace``.
@@ -578,6 +581,11 @@ def detect_alignment(
     work = Path(workspace)
     work.mkdir(parents=True, exist_ok=True)
 
+    def _progress(percent: float, message: str) -> None:
+        if on_progress is not None:
+            on_progress(percent, message)
+
+    _progress(5.0, "Analyzing base audio")
     base_audio = analyze_media_audio(
         base,
         work / "audio_base",
@@ -585,6 +593,7 @@ def detect_alignment(
         settings=cfg,
         audio_stream_index=base_audio_stream_index,
     )
+    _progress(20.0, "Analyzing donor audio")
     donor_audio = analyze_media_audio(
         donor,
         work / "audio_donor",
@@ -603,7 +612,9 @@ def detect_alignment(
     if use_video:
         try:
             visual_dir = work / "visual"
+            _progress(35.0, "Sampling frames and activity envelopes")
             report = perceive_media_visuals(base, donor, visual_dir, settings=cfg)
+            _progress(70.0, "Evaluating head/tail lock")
             visual_matches = report.matches
             if report.base_frames and report.donor_frames:
                 if user_head_tail_locks is not None:
@@ -684,6 +695,7 @@ def detect_alignment(
                         cheap.confidence,
                         out,
                     )
+                    _progress(100.0, "Alignment strategy-0 accepted")
                     return cheap
                 strategy0_notes = [
                     f"Strategy-0 head/tail lock fallback ({lock.status}).",
@@ -697,7 +709,9 @@ def detect_alignment(
                 raise RuntimeError(
                     "Head/tail lock needs sampled base and donor frames."
                 )
+            _progress(78.0, "Dense visual matching")
             report = match_perceived_visuals(report, visual_dir, settings=cfg)
+            _progress(88.0, "Activity sync and curve-walk")
             visual_matches = report.matches
             (
                 activity_pairs,
@@ -748,6 +762,7 @@ def detect_alignment(
                 raise
             logger.warning("Visual matching skipped: %s", exc)
 
+    _progress(94.0, "Estimating alignment recipe")
     doc = detect_alignment_from_artifacts(
         base_audio,
         donor_audio,
@@ -795,6 +810,7 @@ def detect_alignment(
     out = work / "alignment.json"
     out.write_text(doc.model_dump_json(indent=2) + "\n", encoding="utf-8")
     logger.info("Alignment strategy=%s confidence=%.2f -> %s", doc.strategy, doc.confidence, out)
+    _progress(100.0, "Alignment complete")
     return doc
 
 

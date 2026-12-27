@@ -10,6 +10,7 @@ from jarvis_media_processor.alignment.detect import detect_alignment
 from jarvis_media_processor.alignment.head_tail_lock import parse_user_head_tail_locks
 from jarvis_media_processor.config import Settings, get_settings
 from jarvis_media_processor.jobs.models import JobError, JobProgress, JobRecord, JobState, utc_now
+from jarvis_media_processor.jobs.progress import GraftProgressTracker, format_job_progress_lines
 from jarvis_media_processor.jobs.store import JobStore
 from jarvis_media_processor.media.audio_select import (
     match_languages_equal,
@@ -17,6 +18,7 @@ from jarvis_media_processor.media.audio_select import (
 )
 from jarvis_media_processor.media.errors import AudioStreamSelectError
 from jarvis_media_processor.media.inspect import inspect_media
+from jarvis_media_processor.output.live_progress import append_progress_log, atomic_write_json
 from jarvis_media_processor.output.mux import mux_mkv, validate_output_path
 from jarvis_media_processor.output.optimize import (
     OptimizeProfile,
@@ -68,13 +70,45 @@ def run_graft_pipeline(
     job_id = record.id
     params = record.params
 
-    def emit(percent: float, stage: str, message: str) -> None:
-        progress = JobProgress(percent=percent, stage=stage, message=message)
+    tracker = GraftProgressTracker(fine_warp=params.fine_warp)
+    sidecar_json = store.job_dir(job_id) / "progress.json"
+    sidecar_log = store.job_dir(job_id) / "progress.log"
+    last_logged_line = ""
+
+    def publish(progress: JobProgress) -> None:
+        nonlocal last_logged_line
         record.progress = progress
         record.touch()
         store.save(record)
+        atomic_write_json(sidecar_json, progress.model_dump(mode="json"))
+        lines = format_job_progress_lines(progress)
+        if lines and lines[0] != last_logged_line:
+            append_progress_log(sidecar_log, lines[0])
+            last_logged_line = lines[0]
         if on_progress is not None:
             on_progress(progress)
+
+    def emit(percent: float, stage: str, message: str) -> None:
+        # ``percent`` remains the historical overall milestone for callers/tests.
+        del percent
+        if stage == "done":
+            tracker.stage = "done"
+            tracker.message = message
+            for step in tracker.steps:
+                if step.status.value == "running":
+                    tracker.finish(step.name)
+                elif step.status.value == "pending":
+                    tracker.skip(step.name)
+            publish(tracker.snapshot())
+            return
+        current = next((step for step in tracker.steps if step.name == stage), None)
+        if current is not None and current.status.value == "running":
+            publish(tracker.update(stage, percent=current.percent, message=message))
+            return
+        for step in tracker.steps:
+            if step.status.value == "running" and step.name != stage:
+                tracker.finish(step.name)
+        publish(tracker.start(stage, message, percent=0.0))
 
     try:
         validate_output_path(params.output_path, params.base_path, params.donor_path)
@@ -168,6 +202,10 @@ def run_graft_pipeline(
         emit(15.0, "align", "Detecting alignment")
         align_dir = work / "align"
         align_dir.mkdir(parents=True, exist_ok=True)
+
+        def _on_align_progress(step_percent: float, message: str) -> None:
+            publish(tracker.update("align", percent=step_percent, message=message))
+
         alignment = detect_alignment(
             params.base_path,
             params.donor_path,
@@ -186,7 +224,9 @@ def run_graft_pipeline(
             base_audio_stream_index=base_audio_idx,
             donor_match_stream_index=donor_match_idx,
             same_language_audio=same_language,
+            on_progress=_on_align_progress,
         )
+        publish(tracker.finish("align", "Alignment ready"))
         alignment_path = align_dir / "alignment.json"
         alignment_path.write_text(
             alignment.model_dump_json(indent=2) + "\n",
@@ -207,6 +247,7 @@ def run_graft_pipeline(
             audio_stream_index=donor_graft_idx,
             base_audio_stream_index=base_audio_idx,
         )
+        publish(tracker.finish("reconstruct", "Donor audio reconstructed"))
         record.artifacts["reconstructed_wav"] = recon.output_wav
         if recon.output_wav.with_name("processing_report.json").is_file():
             record.artifacts["processing_report"] = recon.output_wav.with_name(
@@ -227,11 +268,13 @@ def run_graft_pipeline(
                 base_audio_stream_index=base_audio_idx,
             )
             donor_audio = fine.output_wav
+            publish(tracker.finish("fine_warp", "Fine-warp complete"))
             record.artifacts["fine_warped_wav"] = fine.output_wav
             if fine.plan_json is not None:
                 record.artifacts["fine_warp_plan"] = fine.plan_json
             store.save(record)
         else:
+            tracker.skip("fine_warp", "fine_warp skipped by job params")
             record.notes.append("fine_warp skipped by job params")
 
         _check_cancel(store, job_id)
@@ -244,6 +287,7 @@ def run_graft_pipeline(
             donor_language=params.donor_language,
             donor_title=params.donor_title,
         )
+        publish(tracker.finish("mux", "Output MKV muxed"))
         record.artifacts["output_mkv"] = out
         store.save(record)
 
@@ -255,6 +299,8 @@ def run_graft_pipeline(
             work=work,
             output=out,
             emit=emit,
+            tracker=tracker,
+            publish=publish,
         )
 
         if cleanup_workspace_on_success:
@@ -283,6 +329,8 @@ def run_graft_pipeline(
         record.finished_at = utc_now()
         record.error = JobError(code=exc.code, message=str(exc), stage=exc.stage)
         record.progress.message = str(exc)
+        if record.progress.stage:
+            publish(tracker.fail(record.progress.stage, str(exc)))
         store.save(record)
         return record
     except Exception as exc:
@@ -295,6 +343,8 @@ def run_graft_pipeline(
             stage=record.progress.stage or None,
         )
         record.progress.message = str(exc)
+        if record.progress.stage:
+            publish(tracker.fail(record.progress.stage, str(exc)))
         store.save(record)
         return record
 
@@ -307,6 +357,8 @@ def _maybe_optimize_after_mux(
     work: Path,
     output: Path,
     emit: EmitFn,
+    tracker: GraftProgressTracker,
+    publish: Callable[[JobProgress], None],
 ) -> Path:
     """Run archive optimize when size/codec policy says it is worth it."""
     params = record.params
@@ -327,6 +379,7 @@ def _maybe_optimize_after_mux(
     store.save(record)
 
     if not decision.should_run:
+        publish(tracker.skip("optimize", decision.reason))
         return output
 
     profile = OptimizeProfile(str(cfg.jobs_optimize_profile).strip().lower())
@@ -335,15 +388,15 @@ def _maybe_optimize_after_mux(
     opt_tmp = work / "optimized.mkv"
 
     def _on_optimize_progress(progress: OptimizeProgress) -> None:
-        # Map encode 0–100% into job progress band 92–99.
-        job_pct = 92.0 + min(100.0, progress.percent) * 0.07
         eta = ""
         if progress.eta_seconds is not None:
             eta = f", ETA {int(progress.eta_seconds)}s"
-        emit(
-            job_pct,
-            "optimize",
-            f"Optimizing {progress.percent:.0f}%{eta}",
+        publish(
+            tracker.update(
+                "optimize",
+                percent=progress.percent,
+                message=f"Optimizing {progress.percent:.0f}%{eta}",
+            )
         )
 
     optimize_mkv(
@@ -362,6 +415,7 @@ def _maybe_optimize_after_mux(
         f"optimize applied profile={profile.value} "
         f"size_before={size_before} size_after={size_after}"
     )
+    publish(tracker.finish("optimize", "Optimize complete"))
     store.save(record)
     return final
 
@@ -426,10 +480,13 @@ def default_idempotency_key(
         parts.append("force_head_tail=1")
     if auto_linear_lock:
         parts.append("auto_linear=1")
-    if any(
-        v is not None
-        for v in (head_lock_base, head_lock_donor, tail_lock_base, tail_lock_donor)
-    ) or lock_by_shot_cut:
+    if (
+        any(
+            v is not None
+            for v in (head_lock_base, head_lock_donor, tail_lock_base, tail_lock_donor)
+        )
+        or lock_by_shot_cut
+    ):
         parts.append(
             "user_locks="
             f"{head_lock_base!s}:{head_lock_donor!s}:"

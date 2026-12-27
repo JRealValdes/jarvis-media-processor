@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -16,11 +17,12 @@ from jarvis_media_processor.output import (
     OptimizeProfile,
     OptimizeProgress,
     OptimizeSpecError,
-    assess_optimize_potential,
     OutputPathError,
+    assess_optimize_potential,
     format_optimize_progress_line,
     optimize_mkv,
 )
+from jarvis_media_processor.output.live_progress import LiveProgressPrinter
 
 
 def optimize_command(
@@ -78,13 +80,34 @@ def optimize_command(
 ) -> None:
     """Remux or re-encode a multi-track MKV to reduce size while keeping soft tracks."""
     settings = get_settings()
+    digest = hashlib.sha1(str(Path(output).resolve()).encode("utf-8")).hexdigest()[:12]
+    sidecar_dir = Path(settings.work_dir) / "progress" / "optimize" / digest
+    printer = LiveProgressPrinter(
+        sys.stderr,
+        sidecar_json=sidecar_dir / "progress.json",
+        sidecar_log=sidecar_dir / "progress.log",
+        enabled=not no_progress,
+    )
 
     def _on_progress(progress: OptimizeProgress) -> None:
         line = format_optimize_progress_line(progress)
-        # Carriage return keeps a single updating line on TTYs.
-        sys.stderr.write(f"\r{line}   ")
-        sys.stderr.flush()
+        printer.emit(
+            line,
+            {
+                "kind": "optimize",
+                "output": str(Path(output)),
+                "percent": progress.percent,
+                "out_time_seconds": progress.out_time_seconds,
+                "total_seconds": progress.total_seconds,
+                "speed": progress.speed,
+                "eta_seconds": progress.eta_seconds,
+                "line": line,
+            },
+            force=progress.percent >= 100.0,
+        )
 
+    if not dry_run:
+        printer.start_heartbeat()
     try:
         result = optimize_mkv(
             source,
@@ -94,7 +117,7 @@ def optimize_command(
             keep_subs=keep_subs,
             settings=settings,
             dry_run=dry_run,
-            on_progress=None if dry_run or no_progress else _on_progress,
+            on_progress=None if dry_run else _on_progress,
         )
     except (
         MediaFileNotFoundError,
@@ -104,18 +127,16 @@ def optimize_command(
         ValueError,
         RuntimeError,
     ) as exc:
-        if not dry_run and not no_progress:
-            sys.stderr.write("\n")
+        printer.close()
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
+    printer.close()
     if dry_run:
         assert isinstance(result, list)
         typer.echo(" ".join(result))
         return
 
-    if not no_progress:
-        sys.stderr.write("\n")
     typer.echo(str(result))
 
 

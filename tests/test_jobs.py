@@ -285,6 +285,11 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert fine_kwargs.get("base_audio_stream_index") is None
     reloaded = store.load(record.id)
     assert reloaded.state == JobState.SUCCEEDED
+    assert reloaded.progress.stage == "done"
+    assert reloaded.progress.steps
+    sidecar = store.job_dir(record.id) / "progress.json"
+    assert sidecar.is_file()
+    assert "align" in sidecar.read_text(encoding="utf-8")
 
 
 def test_pipeline_wires_match_vs_graft_audio_streams(

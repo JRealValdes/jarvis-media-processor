@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 from jarvis_media_processor.config import get_settings
+from jarvis_media_processor.jobs.models import JobProgress
+from jarvis_media_processor.jobs.progress import format_job_progress_lines
 from jarvis_media_processor.jobs.service import (
     cancel_job,
     get_job,
@@ -15,6 +18,7 @@ from jarvis_media_processor.jobs.service import (
     submit_and_run,
 )
 from jarvis_media_processor.jobs.store import JobStoreError
+from jarvis_media_processor.output.live_progress import LiveProgressPrinter
 
 job_app = typer.Typer(
     name="job",
@@ -129,6 +133,13 @@ def job_submit(
             help="Delete bulky workspace media after success.",
         ),
     ] = False,
+    no_progress: Annotated[
+        bool,
+        typer.Option(
+            "--no-progress",
+            help="Disable the live graft progress summary on stderr.",
+        ),
+    ] = False,
     donor_language: Annotated[
         str,
         typer.Option("--donor-language", help="Mux language tag for grafted track."),
@@ -182,6 +193,18 @@ def job_submit(
 ) -> None:
     """Submit a graft job and run it in-process (status persisted on disk)."""
     settings = get_settings()
+    printer = LiveProgressPrinter(sys.stderr, enabled=not no_progress)
+
+    def _on_progress(progress: JobProgress) -> None:
+        lines = format_job_progress_lines(progress)
+        text = lines[0] if printer.tty else "\n".join(lines)
+        printer.emit(
+            text,
+            progress.model_dump(mode="json"),
+            force=progress.percent >= 100.0 or progress.stage in {"done", ""},
+        )
+
+    printer.start_heartbeat()
     try:
         record = submit_and_run(
             base,
@@ -209,11 +232,14 @@ def job_submit(
             auto_idempotency=not no_auto_idempotency,
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,
+            on_progress=_on_progress,
         )
     except (OSError, ValueError, RuntimeError) as exc:
+        printer.close()
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
 
+    printer.close()
     typer.echo(record.model_dump_json(indent=2))
     if record.state.value == "failed":
         raise typer.Exit(code=1)
