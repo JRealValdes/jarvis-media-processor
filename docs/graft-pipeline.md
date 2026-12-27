@@ -69,9 +69,9 @@ Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `
 
 `--auto-linear-lock` (align / job / batch / schedule) skips appearance-based lock search and uses the activity-coincidence line directly. That is the unattended path when many files need the same kind of straight-line map without per-title timestamps. User-pinned locks stay the override when both are present.
 
-Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration.
+Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration. Reconstruct keeps that extrapolated donor audio; the span before the head lock is not treated as surplus.
 
-User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects that whole second. Shot cuts are detected per timeline. If the second contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named second is an error. User-pinned locks skip automatic lock search and dense curve-walk.
+User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects a window starting at that whole second. Default window is 1s; `--lock-shot-window 2` covers two seconds when the cut is doubtful. Shot cuts are detected per timeline at frame precision inside that window, not from the 1 fps perception sample. If the window contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named window is an error. User-pinned locks skip automatic lock search and dense curve-walk. The fitted line is extrapolated to the start and end of both timelines; head/tail donor audio is kept and is not marked surplus.
 
 ### 3. Curve-walk (structure on the donor/base)
 

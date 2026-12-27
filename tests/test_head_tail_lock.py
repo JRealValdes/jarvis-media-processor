@@ -352,6 +352,40 @@ def test_user_shot_cut_locks_fit_line_and_extrapolate_edges() -> None:
     assert abs(doc.segments[0].donor_start - max(0.0, result.offset_seconds)) < 0.05
     assert abs(doc.segments[0].speed - result.speed) < 1e-9
     assert any("extrapolated" in note.lower() for note in doc.notes)
+    assert doc.unrelated_donor_intervals == []
+    assert doc.segments[0].base_start == 0.0
+
+
+def test_user_pinned_lock_does_not_mark_donor_head_as_surplus() -> None:
+    spec = UserHeadTailLockSpec(
+        head_base=42.0,
+        head_donor=40.0,
+        tail_base=5646.0,
+        tail_donor=5414.0,
+        shot_cut=False,
+    )
+    result = evaluate_user_head_tail_locks(spec)
+    doc = alignment_from_head_tail_lock(
+        result, base_duration=5867.795, donor_duration=5626.4
+    )
+    assert doc is not None
+    assert doc.unrelated_donor_intervals == []
+    assert len(doc.segments) == 1
+    assert doc.segments[0].base_start < 1.0
+    assert doc.segments[0].donor_start < 1.0
+    assert doc.segments[0].base_end == 5867.795
+
+
+def test_two_second_shot_window_accepts_one_cut() -> None:
+    assert (
+        resolve_unique_shot_cut([43.2], 42.0, timeline="base", window_seconds=2.0)
+        == 43.2
+    )
+    try:
+        resolve_unique_shot_cut([43.2], 42.0, timeline="base", window_seconds=1.0)
+        raise AssertionError("expected 1s window to miss a cut in the next second")
+    except HeadTailLockError as exc:
+        assert "No shot cut" in str(exc)
 
 
 def test_user_pinned_times_do_not_snap_to_cuts() -> None:

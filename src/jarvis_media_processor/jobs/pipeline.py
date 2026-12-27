@@ -220,6 +220,7 @@ def run_graft_pipeline(
                 tail_base=params.tail_lock_base,
                 tail_donor=params.tail_lock_donor,
                 shot_cut=params.lock_by_shot_cut,
+                shot_window_seconds=params.lock_shot_window,
             ),
             base_audio_stream_index=base_audio_idx,
             donor_match_stream_index=donor_match_idx,
@@ -455,6 +456,7 @@ def default_idempotency_key(
     tail_lock_base: float | None = None,
     tail_lock_donor: float | None = None,
     lock_by_shot_cut: bool = False,
+    lock_shot_window: float = 1.0,
     optimize_after_mux: bool | None = None,
     base_audio_language: str | None = None,
     base_audio_stream: int | None = None,
@@ -491,6 +493,6 @@ def default_idempotency_key(
             "user_locks="
             f"{head_lock_base!s}:{head_lock_donor!s}:"
             f"{tail_lock_base!s}:{tail_lock_donor!s}:"
-            f"shot={int(lock_by_shot_cut)}"
+            f"shot={int(lock_by_shot_cut)}:win={lock_shot_window!s}"
         )
     return "|".join(parts)

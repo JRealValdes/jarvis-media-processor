@@ -119,12 +119,22 @@ def align_command(
         typer.Option(
             "--lock-by-shot-cut",
             help=(
-                "Treat each named lock second as a shot cut. If that second has "
+                "Treat each named lock second as a shot cut. If that window has "
                 "exactly one detected cut, trust its timestamp; do not compare "
                 "appearance across versions."
             ),
         ),
     ] = False,
+    lock_shot_window: Annotated[
+        float,
+        typer.Option(
+            "--lock-shot-window",
+            help=(
+                "Shot-cut search window in seconds from the named lock second. "
+                "Use 1 normally, or 2 when the cut is doubtful."
+            ),
+        ),
+    ] = 1.0,
 ) -> None:
     """Detect escalating temporal alignment between base and donor."""
     from jarvis_media_processor.alignment.head_tail_lock import (
@@ -178,6 +188,7 @@ def align_command(
                 tail_base=tail_lock_base,
                 tail_donor=tail_lock_donor,
                 shot_cut=lock_by_shot_cut,
+                shot_window_seconds=lock_shot_window,
             )
         except HeadTailLockError as exc:
             typer.echo(str(exc), err=True)
