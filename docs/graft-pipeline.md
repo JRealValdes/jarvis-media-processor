@@ -79,6 +79,8 @@ Walks **visual activity envelopes** (optionally confirmed with pHash frames).
 | Missing base intervals | Missing-base spans |
 | Locks (local speed/offset) | Walk locks / notes |
 
+Walk rejects a missing-base hypothesis when a nearby continuous map still tracks through the proposed span on activity, or when pHash still agrees along that nearby map. A wider offset grid is not used for missing-base vetoes, because a single distant alias can hide a real cut and then derail later ad detection. The walk also keeps the last healthy title lock: a speed refine may return to the title slope while holding a wandered donor time, and a later quiet shared stretch can then look like missing-base. If that remembered title lock rematches at the proposed resume, the missing is rejected and the walk snaps back to the title lock. After a nearby veto the walk continues on the nearby map that still tracks through the rejected span, so a drifted slope does not invent leftover gaps. Surplus is still rejected when a nearby or, for long gaps, wider continuous map still picture-matches through the donor span, including the remembered title lock after a local speed wander. Shared scenes after a low-activity dip or a drifted speed refine are therefore kept, while real ads and real missing-base cuts remain.
+
 **Does not** emit the final multi-segment recipe by itself; it tells estimate what to exclude and hints recovery.
 
 Regression: synthetic walk tests always; title walk replay uses frozen `walk.json` (`pytest -m slow`). Default pytest skips slow; every PR must still run the slow suite before merge.

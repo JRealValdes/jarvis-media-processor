@@ -650,8 +650,19 @@ def walk_activity_curves(
         f"score={lock.score:.3f}."
     )
     locks = [lock]
+    # Title lock stays available after local speed wander. False missing /
+    # surplus on shared low-activity scenes often follows a drifted slope
+    # whose current map no longer recovers, while the opening lock still does.
+    title_speed = float(lock.speed)
+    stable_speed = float(lock.speed)
+    stable_offset = float(lock.offset_seconds)
     unrelated: list[TimelineInterval] = []
     missing_base: list[TimelineInterval] = []
+    pending_catchup: dict[str, float | int] | None = None
+    # After a continuity veto, a later hop can re-propose a shifted island of
+    # the same false missing (reject 100-130, then accept 106-132). Hold the
+    # rejected resume so those leftovers stay suppressed.
+    rejected_missing_until = -1.0
 
     # Head gaps implied by the first coincidence (after backwards refine).
     # Only when the lock itself sits near a timeline head — a mid-file lock
@@ -708,8 +719,13 @@ def walk_activity_curves(
     # Adaptive floor: break when score falls well below recent good tracking.
     # Seed from the confirm stretch, not the single lock peak (often low).
     good_ema = max(lock.score, min_score, break_score + 0.15)
-
+    last_recover_base = -1.0e9
     while base_t <= base_end:
+        if (
+            pending_catchup is not None
+            and float(base_t) - float(pending_catchup["resume_base"]) > 120.0
+        ):
+            pending_catchup = None
         donor_t = speed * base_t + offset
         if donor_t < donor_start - 1 or donor_t > donor_end + 1:
             # Ran off the donor — treat remaining base as missing if long enough.
@@ -962,6 +978,259 @@ def walk_activity_curves(
             elif frame_confirm is not None and float(missing_hit[1]) >= 0.65:
                 speed_hit = None
 
+        continuity_maps = _continuity_maps_for_veto(
+            base,
+            donor,
+            speed=float(speed),
+            title_speed=float(title_speed),
+            break_base=float(break_base),
+            break_donor=float(break_donor),
+            half_window=half_window,
+            period=period,
+        )
+        surplus_picture_maps = [
+            (float(speed), float(offset)),
+            (float(stable_speed), float(stable_offset)),
+            _best_activity_map_near(
+                base,
+                donor,
+                base_time=float(break_base),
+                donor_guess=float(break_donor),
+                speed=float(speed),
+                half_window=half_window,
+                period=period,
+            ),
+            _best_activity_map_near(
+                base,
+                donor,
+                base_time=float(break_base),
+                donor_guess=float(break_donor),
+                speed=float(stable_speed),
+                half_window=half_window,
+                period=period,
+            ),
+        ]
+        if missing_hit is not None:
+            resume_base, resume_score, resume_donor = missing_hit
+            recovered = _continuous_map_recovers_in_span(
+                base,
+                donor,
+                base_start=float(break_base),
+                base_end=float(resume_base),
+                maps=continuity_maps,
+                half_window=half_window,
+                period=period,
+                hop=hop,
+                min_score=min_score,
+                confirm_seconds=confirm_seconds,
+                held_donor=float(break_donor),
+                held_speed=float(speed),
+            )
+            pictured = (
+                frame_confirm is not None
+                and _maps_picture_support_base_span(
+                    frame_confirm,
+                    maps=continuity_maps,
+                    base_start=float(break_base),
+                    base_end=float(resume_base),
+                    hop=hop,
+                )
+            )
+            title_rescued = _title_lock_recovers_after_resume(
+                base,
+                donor,
+                title_speed=float(stable_speed),
+                title_offset=float(stable_offset),
+                current_speed=float(speed),
+                current_offset=float(offset),
+                resume_base=float(resume_base),
+                half_window=half_window,
+                period=period,
+                min_score=min_score,
+                frame_confirm=frame_confirm,
+            )
+            if recovered or pictured or title_rescued:
+                notes.append(
+                    f"Rejected missing {break_base:.1f}-{float(resume_base):.1f}s "
+                    f"at base={break_base:.1f}s: continuous map still tracks "
+                    f"through the span (resume was {float(resume_score):.3f})."
+                )
+                rejected_missing_until = max(
+                    rejected_missing_until, float(resume_base)
+                )
+                missing_hit = None
+                if (
+                    title_rescued
+                    and float(break_base) > last_recover_base + float(confirm_seconds)
+                ):
+                    speed = float(stable_speed)
+                    offset = float(stable_offset)
+                    stable_donor = speed * float(resume_base) + offset
+                    if abs(float(resume_donor) - stable_donor) <= 8.0:
+                        offset = float(resume_donor) - speed * float(resume_base)
+                        stable_offset = offset
+                    title_speed = float(stable_speed)
+                    anchor_offset = offset
+                    last_recover_base = float(break_base)
+                    notes.append(
+                        f"Recovered continuous map at base={break_base:.1f}s "
+                        f"→ speed={speed:.4f} offset={offset:.3f}s."
+                    )
+                    resume_donor = speed * float(resume_base) + offset
+                    good_ema = max(
+                        local_curve_score(
+                            base,
+                            donor,
+                            base_time=float(resume_base),
+                            donor_time=resume_donor,
+                            speed=speed,
+                            half_window=half_window,
+                            period=period,
+                        ),
+                        min_score,
+                    )
+                    bad_run = 0.0
+                    base_t = float(break_base) + hop
+                    continue
+                elif float(break_base) > last_recover_base + float(confirm_seconds):
+                    recover_maps = _nearby_continuity_maps(
+                        speed=float(speed),
+                        title_speed=float(title_speed),
+                        break_base=float(break_base),
+                        break_donor=float(break_donor),
+                    )
+                    recover_maps.append((float(stable_speed), float(stable_offset)))
+                    track_map = _best_tracking_continuity_map(
+                        base,
+                        donor,
+                        maps=recover_maps,
+                        base_start=float(break_base),
+                        base_end=float(resume_base),
+                        half_window=half_window,
+                        period=period,
+                        hop=hop,
+                        min_score=min_score,
+                        confirm_seconds=confirm_seconds,
+                        frame_confirm=frame_confirm,
+                        break_donor=float(break_donor),
+                        title_speed=float(title_speed),
+                        donor_start=donor_start,
+                        donor_end=donor_end,
+                    )
+                    if track_map is not None:
+                        track_donor = (
+                            float(track_map[0]) * float(break_base)
+                            + float(track_map[1])
+                        )
+                        map_changed = (
+                            abs(float(track_map[0]) - float(speed)) > 1e-6
+                            or abs(track_donor - float(break_donor)) > 0.5
+                        )
+                        if (
+                            map_changed
+                            and abs(track_donor - float(break_donor)) <= 8.0
+                            and _map_tracks_at_break(
+                                base,
+                                donor,
+                                speed=track_map[0],
+                                offset=track_map[1],
+                                break_base=float(break_base),
+                                half_window=half_window,
+                                period=period,
+                                min_score=min_score,
+                            )
+                        ):
+                            speed, offset = track_map
+                            anchor_offset = offset
+                            last_recover_base = float(break_base)
+                            notes.append(
+                                f"Recovered continuous map at base={break_base:.1f}s "
+                                f"→ speed={speed:.4f} offset={offset:.3f}s."
+                            )
+            elif (
+                float(break_base) < rejected_missing_until - 1e-6
+                and float(resume_base) <= rejected_missing_until + 1e-6
+            ):
+                notes.append(
+                    f"Ignored missing {break_base:.1f}-{float(resume_base):.1f}s "
+                    f"at base={break_base:.1f}s: contained in a recently rejected "
+                    f"shared span through {rejected_missing_until:.1f}s."
+                )
+                missing_hit = None
+        if surplus_hit is not None:
+            _gs, _ge, _no, _rs = surplus_hit
+            pictured_surplus = (
+                frame_confirm is not None
+                and (
+                    _maps_picture_support_donor_gap(
+                        frame_confirm,
+                        maps=surplus_picture_maps,
+                        donor_gap_start=float(_gs),
+                        donor_gap_end=float(_ge),
+                        hop=hop,
+                    )
+                    or (
+                        float(_ge) - float(_gs) >= 20.0
+                        and _maps_picture_support_donor_gap(
+                            frame_confirm,
+                            maps=_grid_continuity_maps(
+                                speed=float(speed),
+                                title_speed=float(stable_speed),
+                                break_base=float(break_base),
+                                break_donor=float(break_donor),
+                            ),
+                            donor_gap_start=float(_gs),
+                            donor_gap_end=float(_ge),
+                            hop=hop,
+                        )
+                    )
+                )
+            )
+            if pictured_surplus:
+                notes.append(
+                    f"Rejected surplus {_gs:.1f}-{_ge:.1f}s at base={break_base:.1f}s: "
+                    f"continuous map still picture-matches through the gap "
+                    f"(resume was {_rs:.3f})."
+                )
+                surplus_hit = None
+        if surplus is not None:
+            surplus_end, resume_score = surplus
+            pictured_search = (
+                frame_confirm is not None
+                and (
+                    _maps_picture_support_donor_gap(
+                        frame_confirm,
+                        maps=surplus_picture_maps,
+                        donor_gap_start=float(break_donor),
+                        donor_gap_end=float(surplus_end),
+                        hop=hop,
+                    )
+                    or (
+                        float(surplus_end) - float(break_donor) >= 20.0
+                        and _maps_picture_support_donor_gap(
+                            frame_confirm,
+                            maps=_grid_continuity_maps(
+                                speed=float(speed),
+                                title_speed=float(stable_speed),
+                                break_base=float(break_base),
+                                break_donor=float(break_donor),
+                            ),
+                            donor_gap_start=float(break_donor),
+                            donor_gap_end=float(surplus_end),
+                            hop=hop,
+                        )
+                    )
+                )
+            )
+            if pictured_search:
+                notes.append(
+                    f"Rejected surplus {break_donor:.1f}-{float(surplus_end):.1f}s "
+                    f"at base={break_base:.1f}s: continuous map still "
+                    f"picture-matches through the gap "
+                    f"(resume was {float(resume_score):.3f})."
+                )
+                surplus = None
+
         # Rank hypotheses: (kind, score, payload). Speed gets a small edge.
         # Penalize surplus only when a speed refine also competes (lock-loss /
         # retime) — do NOT penalize surplus vs missing, or true mid-roll ads
@@ -1016,6 +1285,14 @@ def walk_activity_curves(
                 f"Speed refine at base={break_base:.1f}s → speed={speed:.4f} "
                 f"offset={offset:.3f}s (score={new_lock.score:.3f})."
             )
+            title_speed = float(speed)
+            stable_speed, stable_offset = _updated_title_lock_after_refine(
+                title_speed=stable_speed,
+                title_offset=stable_offset,
+                speed=speed,
+                offset=offset,
+                base_time=float(break_base),
+            )
             good_ema = max(new_lock.score, min_score)
             bad_run = 0.0
             base_t = break_base + hop
@@ -1046,6 +1323,30 @@ def walk_activity_curves(
                 f"Surplus donor {gap_start:.1f}-{gap_end:.1f}s "
                 f"(resume score={resume_score:.3f})."
             )
+            if pending_catchup is not None:
+                retracted = _retract_false_missing_catchup(
+                    pending_catchup,
+                    base_time=float(break_base),
+                    speed=float(speed),
+                    offset=float(offset),
+                    unrelated=unrelated,
+                    missing_base=missing_base,
+                    notes=notes,
+                )
+                if retracted is not None:
+                    speed, offset = retracted
+                    anchor_offset = offset
+                    pending_catchup = None
+                    title_speed = float(speed)
+                    stable_speed = float(speed)
+                    stable_offset = float(offset)
+                    good_ema = max(float(resume_score), min_score)
+                    bad_run = 0.0
+                    base_t = break_base + hop
+                    continue
+            title_speed = float(speed)
+            stable_speed = float(speed)
+            stable_offset = float(offset)
             good_ema = max(float(resume_score), min_score)
             bad_run = 0.0
             base_t = break_base + hop
@@ -1076,6 +1377,30 @@ def walk_activity_curves(
                 f"Surplus donor {break_donor:.1f}-{surplus_end:.1f}s "
                 f"(resume score={resume_score:.3f})."
             )
+            if pending_catchup is not None:
+                retracted = _retract_false_missing_catchup(
+                    pending_catchup,
+                    base_time=float(surplus_anchor),
+                    speed=float(speed),
+                    offset=float(offset),
+                    unrelated=unrelated,
+                    missing_base=missing_base,
+                    notes=notes,
+                )
+                if retracted is not None:
+                    speed, offset = retracted
+                    anchor_offset = offset
+                    pending_catchup = None
+                    title_speed = float(speed)
+                    stable_speed = float(speed)
+                    stable_offset = float(offset)
+                    good_ema = max(float(resume_score), min_score)
+                    bad_run = 0.0
+                    base_t = float(surplus_anchor) + hop
+                    continue
+            title_speed = float(speed)
+            stable_speed = float(speed)
+            stable_offset = float(offset)
             good_ema = max(float(resume_score), min_score)
             bad_run = 0.0
             base_t = float(surplus_anchor) + hop
@@ -1083,6 +1408,8 @@ def walk_activity_curves(
 
         # kind == "missing"
         resume_base, resume_score, resume_donor = payload  # type: ignore[misc]
+        pre_missing_speed = float(speed)
+        pre_missing_offset = float(offset)
         missing_base.append(
             TimelineInterval(
                 start=float(break_base),
@@ -1106,6 +1433,17 @@ def walk_activity_curves(
             f"Missing base {break_base:.1f}-{resume_base:.1f}s "
             f"(resume score={resume_score:.3f})."
         )
+        pending_catchup = {
+            "resume_base": float(resume_base),
+            "missing_gap": float(resume_base) - float(break_base),
+            "pre_speed": pre_missing_speed,
+            "pre_offset": pre_missing_offset,
+            "unrelated_len": len(unrelated),
+            "missing_len": len(missing_base),
+        }
+        title_speed = float(speed)
+        stable_speed = float(speed)
+        stable_offset = float(offset)
         good_ema = max(float(resume_score), min_score)
         bad_run = 0.0
         base_t = float(resume_base) + hop
@@ -1288,6 +1626,297 @@ def _find_forward_surplus(
     return None
 
 
+def _retract_false_missing_catchup(
+    pending: dict[str, float | int],
+    *,
+    base_time: float,
+    speed: float,
+    offset: float,
+    unrelated: list[TimelineInterval],
+    missing_base: list[TimelineInterval],
+    notes: list[str],
+    window_seconds: float = 120.0,
+    restore_tol_seconds: float = 12.0,
+) -> tuple[float, float] | None:
+    """Drop a missing+surplus cascade that only caught donor back up.
+
+    A false missing holds donor time, then surplus jumps restore the pre-break
+    continuous map. Real ads after a real cut do not land on that old map
+    within a short catch-up window.
+    """
+    resume_base = float(pending["resume_base"])
+    if float(base_time) - resume_base > float(window_seconds):
+        return None
+    # Short listen-OK cut+ad pairs can restore a map the same way. Only long
+    # missing spans that are immediately caught up are treated as false gaps.
+    if float(pending.get("missing_gap", 0.0)) < 60.0:
+        return None
+    pre_speed = float(pending["pre_speed"])
+    pre_offset = float(pending["pre_offset"])
+    predicted = pre_speed * float(base_time) + pre_offset
+    actual = float(speed) * float(base_time) + float(offset)
+    if abs(actual - predicted) > float(restore_tol_seconds):
+        return None
+    missing_len = int(pending["missing_len"])
+    unrelated_len = int(pending["unrelated_len"])
+    if missing_base and len(missing_base) >= missing_len:
+        dropped_missing = missing_base.pop()
+        notes.append(
+            f"Retracted missing {dropped_missing.start:.1f}-{dropped_missing.end:.1f}s: "
+            f"later surplus restored the pre-break map."
+        )
+    while len(unrelated) > unrelated_len:
+        dropped = unrelated.pop()
+        notes.append(
+            f"Retracted surplus {dropped.start:.1f}-{dropped.end:.1f}s: "
+            f"catch-up after false missing."
+        )
+    return pre_speed, pre_offset
+
+
+def _nearby_continuity_maps(
+    *,
+    speed: float,
+    title_speed: float,
+    break_base: float,
+    break_donor: float,
+    offset_radius: int = 8,
+) -> list[tuple[float, float]]:
+    """Continuous maps near the pre-break lock, including mild slope wander."""
+    speeds = {round(float(speed), 4), round(float(title_speed), 4)}
+    for base_speed in list(speeds):
+        for delta in (-0.04, -0.02, 0.02, 0.04):
+            trial = round(base_speed + delta, 4)
+            if 0.85 <= trial <= 1.2:
+                speeds.add(trial)
+    maps: list[tuple[float, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for trial_speed in sorted(speeds):
+        for donor_delta in range(-int(offset_radius), int(offset_radius) + 1):
+            trial_off = (float(break_donor) + float(donor_delta)) - (
+                trial_speed * float(break_base)
+            )
+            key = (trial_speed, round(trial_off, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            maps.append((trial_speed, float(trial_off)))
+    return maps
+
+
+def _best_activity_map_near(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    base_time: float,
+    donor_guess: float,
+    speed: float,
+    half_window: float,
+    period: float,
+    radius: int = 30,
+) -> tuple[float, float]:
+    """Local continuity map at ``speed`` nearest the current donor guess."""
+    best_score = -1.0
+    best_donor = float(donor_guess)
+    donor_lo = float(donor.times[0])
+    donor_hi = float(donor.times[-1])
+    for delta in range(-int(radius), int(radius) + 1):
+        donor_t = float(donor_guess) + float(delta)
+        if donor_t < donor_lo - 1.0 or donor_t > donor_hi + 1.0:
+            continue
+        score = local_curve_score(
+            base,
+            donor,
+            base_time=float(base_time),
+            donor_time=donor_t,
+            speed=float(speed),
+            half_window=half_window,
+            period=period,
+        )
+        if score > best_score:
+            best_score = float(score)
+            best_donor = donor_t
+    return float(speed), best_donor - float(speed) * float(base_time)
+
+
+def _continuity_maps_for_veto(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    speed: float,
+    title_speed: float,
+    break_base: float,
+    break_donor: float,
+    half_window: float,
+    period: float,
+    title_offset: float | None = None,
+    title_speed_for_lock: float | None = None,
+) -> list[tuple[float, float]]:
+    """Nearby maps plus locally re-locked title/current speeds after wander."""
+    maps = _nearby_continuity_maps(
+        speed=speed,
+        title_speed=title_speed,
+        break_base=break_base,
+        break_donor=break_donor,
+    )
+    seen = {(round(sp, 4), round(off, 3)) for sp, off in maps}
+    lock_speed = (
+        float(title_speed) if title_speed_for_lock is None else float(title_speed_for_lock)
+    )
+    if title_offset is not None:
+        key = (round(lock_speed, 4), round(float(title_offset), 3))
+        if key not in seen:
+            seen.add(key)
+            maps.append((lock_speed, float(title_offset)))
+    for trial_speed in (float(speed), float(title_speed)):
+        locked = _best_activity_map_near(
+            base,
+            donor,
+            base_time=break_base,
+            donor_guess=break_donor,
+            speed=trial_speed,
+            half_window=half_window,
+            period=period,
+        )
+        key = (round(locked[0], 4), round(locked[1], 3))
+        if key in seen:
+            continue
+        seen.add(key)
+        maps.append(locked)
+    return maps
+
+
+def _best_window_mean(
+    samples: list[tuple[float, float]],
+    *,
+    window: float,
+) -> float:
+    best = 0.0
+    for i, (t0, _sc) in enumerate(samples):
+        window_scores = [sc for t1, sc in samples[i:] if t1 <= t0 + window + 1e-9]
+        if len(window_scores) < 3:
+            continue
+        best = max(best, float(np.mean(window_scores)))
+    return best
+
+
+def _span_score_samples(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    base_start: float,
+    base_end: float,
+    half_window: float,
+    period: float,
+    hop: float,
+    donor_time_at,
+    speed: float,
+) -> list[tuple[float, float]]:
+    inner0 = float(base_start) + float(half_window)
+    # Keep a full half-window away from the resume so post-gap shared content
+    # cannot masquerade as recovery inside a real missing-base cut.
+    inner1 = float(base_end) - float(half_window)
+    step = max(float(hop), float(period), 1.0)
+    base_lo = float(base.times[0]) + float(half_window)
+    base_hi = float(base.times[-1]) - float(half_window)
+    donor_lo = float(donor.times[0])
+    donor_hi = float(donor.times[-1])
+    samples: list[tuple[float, float]] = []
+    t = inner0
+    while t <= inner1 + 1e-9:
+        if base_lo - 1e-6 <= t <= base_hi + 1e-6:
+            donor_t = float(donor_time_at(t))
+            if donor_lo - 1.0 <= donor_t <= donor_hi + 1.0:
+                samples.append(
+                    (
+                        float(t),
+                        local_curve_score(
+                            base,
+                            donor,
+                            base_time=float(t),
+                            donor_time=donor_t,
+                            speed=float(speed),
+                            half_window=half_window,
+                            period=period,
+                        ),
+                    )
+                )
+        t += step
+    return samples
+
+
+def _continuous_map_recovers_in_span(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    base_start: float,
+    base_end: float,
+    maps: list[tuple[float, float]],
+    half_window: float,
+    period: float,
+    hop: float,
+    min_score: float,
+    confirm_seconds: float,
+    held_donor: float | None = None,
+    held_speed: float | None = None,
+) -> bool:
+    """True when a continuity map rematches inside a proposed missing-base span.
+
+    Real missing-base content stays desynced on the continuous map. A false
+    missing from a low-activity dip recovers later on the same shared scene
+    without holding donor time. The recover bar is high so listen-OK long
+    missing spans with brief activity aliases stay intact.
+    """
+    inner0 = float(base_start) + float(half_window)
+    inner1 = float(base_end) - float(half_window)
+    if inner1 <= inner0 + float(period):
+        return False
+    recover_floor = max(0.70, float(min_score) + 0.35)
+    held_ceiling = 0.30
+    window = max(float(confirm_seconds), 6.0)
+
+    if held_donor is not None:
+        score_speed = (
+            float(held_speed)
+            if held_speed is not None
+            else (float(maps[0][0]) if maps else 1.0)
+        )
+        held_samples = _span_score_samples(
+            base,
+            donor,
+            base_start=base_start,
+            base_end=base_end,
+            half_window=half_window,
+            period=period,
+            hop=hop,
+            donor_time_at=lambda _t: float(held_donor),
+            speed=score_speed,
+        )
+        if (
+            len(held_samples) >= 3
+            and _best_window_mean(held_samples, window=window) > held_ceiling
+        ):
+            return False
+
+    for speed, offset in maps:
+        samples = _span_score_samples(
+            base,
+            donor,
+            base_start=base_start,
+            base_end=base_end,
+            half_window=half_window,
+            period=period,
+            hop=hop,
+            donor_time_at=lambda t, sp=speed, off=offset: sp * t + off,
+            speed=float(speed),
+        )
+        if len(samples) < 3:
+            continue
+        if _best_window_mean(samples, window=window) >= recover_floor:
+            return True
+    return False
+
+
 def _continuous_map_supported_by_frames(
     frame_confirm: Callable[[float, float], bool],
     *,
@@ -1314,6 +1943,337 @@ def _continuous_map_supported_by_frames(
             if hits >= min_hits:
                 return True
     return False
+
+
+def _maps_picture_support_base_span(
+    frame_confirm: Callable[[float, float], bool],
+    *,
+    maps: list[tuple[float, float]],
+    base_start: float,
+    base_end: float,
+    hop: float,
+    min_hits: int = 3,
+    min_frac: float = 0.20,
+) -> bool:
+    """True when pHash still agrees along a continuity map through a base span."""
+    inner0 = float(base_start) + 4.0
+    inner1 = float(base_end) - 4.0
+    if inner1 <= inner0:
+        return False
+    step = max(float(hop), 2.0)
+    for speed, offset in maps:
+        hits = 0
+        probes = 0
+        t = inner0
+        while t <= inner1 + 1e-9:
+            probes += 1
+            if frame_confirm(float(t), float(speed) * float(t) + float(offset)):
+                hits += 1
+            t += step
+        if probes and hits >= int(min_hits) and (hits / probes) >= float(min_frac):
+            return True
+    return False
+
+
+def _maps_picture_support_donor_gap(
+    frame_confirm: Callable[[float, float], bool],
+    *,
+    maps: list[tuple[float, float]],
+    donor_gap_start: float,
+    donor_gap_end: float,
+    hop: float,
+    min_hits: int = 3,
+    min_frac: float = 0.20,
+) -> bool:
+    """True when pHash still agrees along a continuity map through a donor gap."""
+    inner0 = float(donor_gap_start) + 4.0
+    inner1 = float(donor_gap_end) - 4.0
+    if inner1 <= inner0:
+        return False
+    step = max(float(hop), 2.0)
+    for speed, offset in maps:
+        if float(speed) <= 0:
+            continue
+        hits = 0
+        probes = 0
+        donor_t = inner0
+        while donor_t <= inner1 + 1e-9:
+            probes += 1
+            base_t = (float(donor_t) - float(offset)) / float(speed)
+            if frame_confirm(float(base_t), float(donor_t)):
+                hits += 1
+            donor_t += step
+        if probes and hits >= int(min_hits) and (hits / probes) >= float(min_frac):
+            return True
+    return False
+
+
+def _grid_continuity_maps(
+    *,
+    speed: float,
+    title_speed: float,
+    break_base: float,
+    break_donor: float,
+    radius: int = 36,
+) -> list[tuple[float, float]]:
+    maps: list[tuple[float, float]] = []
+    seen: set[tuple[float, float]] = set()
+    for trial_speed in (float(speed), float(title_speed)):
+        for delta in range(-int(radius), int(radius) + 1):
+            offset = (float(break_donor) + float(delta)) - trial_speed * float(break_base)
+            key = (round(trial_speed, 4), round(offset, 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            maps.append((trial_speed, offset))
+    return maps
+
+
+def _picture_grid_supports_base_span(
+    frame_confirm: Callable[[float, float], bool],
+    *,
+    speed: float,
+    title_speed: float,
+    break_base: float,
+    break_donor: float,
+    base_end: float,
+    hop: float,
+    radius: int = 36,
+) -> bool:
+    """True when some nearby offset still picture-matches through the base span."""
+    return _maps_picture_support_base_span(
+        frame_confirm,
+        maps=_grid_continuity_maps(
+            speed=speed,
+            title_speed=title_speed,
+            break_base=break_base,
+            break_donor=break_donor,
+            radius=radius,
+        ),
+        base_start=float(break_base),
+        base_end=float(base_end),
+        hop=hop,
+    )
+
+
+def _picture_hits_for_base_span(
+    frame_confirm: Callable[[float, float], bool],
+    *,
+    speed: float,
+    offset: float,
+    base_start: float,
+    base_end: float,
+    hop: float,
+) -> tuple[int, int]:
+    """Return ``(hits, probes)`` for pHash agreement along one continuity map."""
+    inner0 = float(base_start) + 4.0
+    inner1 = float(base_end) - 4.0
+    if inner1 <= inner0:
+        return 0, 0
+    step = max(float(hop), 2.0)
+    hits = 0
+    probes = 0
+    t = inner0
+    while t <= inner1 + 1e-9:
+        probes += 1
+        if frame_confirm(float(t), float(speed) * float(t) + float(offset)):
+            hits += 1
+        t += step
+    return hits, probes
+
+
+def _updated_title_lock_after_refine(
+    *,
+    title_speed: float,
+    title_offset: float,
+    speed: float,
+    offset: float,
+    base_time: float,
+    max_donor_slip: float = 8.0,
+) -> tuple[float, float]:
+    """Keep the last healthy title lock across wander and large offset slips.
+
+    A speed refine may return to the title slope while keeping a wandered donor
+    time. That slipped offset must not replace the title lock, or a later
+    low-activity dip looks like missing-base content.
+    """
+    settle_speeds = {0.96, 1.0}
+    title_rounded = round(float(title_speed), 4)
+    new_rounded = round(float(speed), 4)
+    speed_delta = abs(float(speed) - float(title_speed))
+    settle = (
+        title_rounded in settle_speeds
+        and new_rounded in settle_speeds
+        and speed_delta <= 0.05
+    )
+    if speed_delta > 0.02 and not settle:
+        return float(title_speed), float(title_offset)
+    title_donor = float(title_speed) * float(base_time) + float(title_offset)
+    new_donor = float(speed) * float(base_time) + float(offset)
+    if abs(new_donor - title_donor) > float(max_donor_slip):
+        return float(title_speed), float(title_offset)
+    return float(speed), float(offset)
+
+
+def _title_lock_recovers_after_resume(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    title_speed: float,
+    title_offset: float,
+    current_speed: float,
+    current_offset: float,
+    resume_base: float,
+    half_window: float,
+    period: float,
+    min_score: float,
+    frame_confirm: Callable[[float, float], bool] | None,
+) -> bool:
+    """True when the remembered title lock rematches after a proposed missing.
+
+    Short missing interiors are often empty once half-window margins are
+    applied, so recovery is scored at the resume. A real cut leaves the old
+    title lock desynced; a slipped map plus a quiet shared stretch does not.
+    """
+    title_donor = float(title_speed) * float(resume_base) + float(title_offset)
+    current_donor = float(current_speed) * float(resume_base) + float(current_offset)
+    donor_lo = float(donor.times[0])
+    donor_hi = float(donor.times[-1])
+    if title_donor < donor_lo - 1.0 or title_donor > donor_hi + 1.0:
+        return False
+    title_score = local_curve_score(
+        base,
+        donor,
+        base_time=float(resume_base),
+        donor_time=title_donor,
+        speed=float(title_speed),
+        half_window=half_window,
+        period=period,
+    )
+    if float(title_score) < float(min_score):
+        return False
+    current_score = 0.0
+    if donor_lo - 1.0 <= current_donor <= donor_hi + 1.0:
+        current_score = local_curve_score(
+            base,
+            donor,
+            base_time=float(resume_base),
+            donor_time=current_donor,
+            speed=float(current_speed),
+            half_window=half_window,
+            period=period,
+        )
+    if float(title_score) < float(current_score) + 0.08:
+        return False
+    if frame_confirm is not None and not frame_confirm(
+        float(resume_base), float(title_donor)
+    ):
+        return False
+    return True
+
+
+def _map_tracks_at_break(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    speed: float,
+    offset: float,
+    break_base: float,
+    half_window: float,
+    period: float,
+    min_score: float,
+) -> bool:
+    """True when a recovered map still matches locally at the break origin."""
+    donor_t = float(speed) * float(break_base) + float(offset)
+    if donor_t < float(donor.times[0]) - 1.0 or donor_t > float(donor.times[-1]) + 1.0:
+        return False
+    score = local_curve_score(
+        base,
+        donor,
+        base_time=float(break_base),
+        donor_time=donor_t,
+        speed=float(speed),
+        half_window=half_window,
+        period=period,
+    )
+    return float(score) >= float(min_score)
+
+
+def _best_tracking_continuity_map(
+    base: ActivityEnvelope,
+    donor: ActivityEnvelope,
+    *,
+    maps: list[tuple[float, float]],
+    base_start: float,
+    base_end: float,
+    half_window: float,
+    period: float,
+    hop: float,
+    min_score: float,
+    confirm_seconds: float,
+    frame_confirm: Callable[[float, float], bool] | None,
+    break_donor: float,
+    title_speed: float,
+    donor_start: float | None = None,
+    donor_end: float | None = None,
+) -> tuple[float, float] | None:
+    """Pick the nearby map that still tracks through a rejected shared span.
+
+    Prefer picture support when frames exist, then activity recovery, then the
+    title slope, then the map closest to the pre-break donor guess. Maps that
+    land outside the donor timeline are ignored.
+    """
+    recover_floor = max(0.70, float(min_score) + 0.35)
+    window = max(float(confirm_seconds), 6.0)
+    best: tuple[float, float] | None = None
+    best_key: tuple[int, int, int, int, float, float] | None = None
+    for speed, offset in maps:
+        donor_at_break = float(speed) * float(base_start) + float(offset)
+        if donor_start is not None and donor_at_break < float(donor_start) - 1.0:
+            continue
+        if donor_end is not None and donor_at_break > float(donor_end) + 1.0:
+            continue
+        samples = _span_score_samples(
+            base,
+            donor,
+            base_start=base_start,
+            base_end=base_end,
+            half_window=half_window,
+            period=period,
+            hop=hop,
+            donor_time_at=lambda t, sp=speed, off=offset: sp * t + off,
+            speed=float(speed),
+        )
+        mean = (
+            _best_window_mean(samples, window=window) if len(samples) >= 3 else 0.0
+        )
+        recovered = mean >= recover_floor
+        hits = 0
+        pictured = False
+        if frame_confirm is not None:
+            hits, probes = _picture_hits_for_base_span(
+                frame_confirm,
+                speed=float(speed),
+                offset=float(offset),
+                base_start=float(base_start),
+                base_end=float(base_end),
+                hop=hop,
+            )
+            pictured = probes > 0 and hits >= 3 and (hits / probes) >= 0.20
+        if not recovered and not pictured:
+            continue
+        key = (
+            1 if pictured else 0,
+            1 if recovered else 0,
+            1 if abs(float(speed) - float(title_speed)) <= 1e-6 else 0,
+            int(hits),
+            float(mean),
+            -abs(donor_at_break - float(break_donor)),
+        )
+        if best_key is None or key > best_key:
+            best_key = key
+            best = (float(speed), float(offset))
+    return best
 
 
 def _donor_gap_is_unrelated(
