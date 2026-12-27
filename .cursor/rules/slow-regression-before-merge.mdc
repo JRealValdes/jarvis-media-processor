@@ -1,23 +1,35 @@
 ---
-description: Require slow curve-walk replay before merging any PR
+description: Run slow curve-walk replay only when graft logic may change
 alwaysApply: true
 ---
 
 # Slow regression before merge
 
 Default `pytest` skips title curve-walk (`addopts = "-m 'not slow'"`). Fast
-skeleton tests do **not** re-run walk. A PR can look green while listen-OK
-`walk.json` goldens are already broken.
+skeleton tests do **not** re-run walk. A graft-logic change can look green
+while listen-OK `walk.json` goldens are already broken.
 
-## Rule
+## When to run
 
-Every PR into `main` must pass the full slow walk suite **before merge**:
+Run the full slow walk suite only when the change **could alter existing
+graft logic** or the goldens that lock it:
 
 ```bash
 uv run pytest tests/test_regression_curve_walk.py -m slow -q
 ```
 
-Also run default fast pytest. Do not treat `-m 'not slow'` as sufficient.
+That includes alignment / perception that feeds align, visual match, activity
+sync, strategy-0 / locks, curve-walk, estimate, reconstruct plan, and any
+edit to `tests/fixtures/regression/` (`skeleton.json` / `walk.json`).
+
+Skip it when the change cannot affect graft results: progress / logging /
+CLI presentation, docs / rules / skills, optimize-only, NAS housekeeping.
+Progress-only job plumbing is in this skip set.
+
+If unsure, run it. A mixed PR that also touches graft logic still needs slow.
+
+Always run default fast pytest. Do not treat `-m 'not slow'` as sufficient
+when slow **is** required.
 
 ## When changing sync / graft / walk / fixtures
 
@@ -27,5 +39,6 @@ intended good behavior changed and listen-OK was re-validated.
 
 ## Reporting
 
-Record the slow command and result in the PR test plan. Do not mark slow as
-optional.
+When slow was required, record the command and result in the PR test plan.
+Do not mark that required run as optional. When skipped, say why in one line
+(for example: progress logging only; graft stages unchanged).

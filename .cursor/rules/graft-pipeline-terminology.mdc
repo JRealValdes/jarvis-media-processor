@@ -35,4 +35,4 @@ the recipe and skips steps 2–4. Fallback keeps the dense path unchanged.
 
 Fine-warp uses a **dense lag field** `L(t)` (not a single global delay); local drift ≈ mild stretch/compress. It does **not** re-find ads/gaps, recompute segment speeds, or snap dialogue landmarks 1:1.
 
-When discussing regression: fast CI locks estimate+plan from `skeleton.json`; slow (`pytest -m slow`) locks title curve-walk from `walk.json`. Every PR must pass the slow suite before merge.
+When discussing regression: fast CI locks estimate+plan from `skeleton.json`; slow (`pytest -m slow`) locks title curve-walk from `walk.json`. Run the slow suite before merge only when the change could alter existing graft logic or regression fixtures (see `slow-regression-before-merge.mdc`).
