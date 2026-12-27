@@ -98,6 +98,16 @@ def batch_run(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux reconstructed WAV without fine-warp."),
@@ -128,6 +138,7 @@ def batch_run(
             dry_run=dry_run,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             fine_warp=not skip_fine_warp,
             donor_language=donor_language,
             donor_title=donor_title,

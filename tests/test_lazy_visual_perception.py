@@ -8,7 +8,10 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 
 from jarvis_media_processor.alignment.detect import detect_alignment
-from jarvis_media_processor.alignment.head_tail_lock import HeadTailLockResult
+from jarvis_media_processor.alignment.head_tail_lock import (
+    HeadTailLockResult,
+    UserHeadTailLockSpec,
+)
 from jarvis_media_processor.alignment.models import (
     AlignmentDocument,
     AlignmentSegment,
@@ -349,3 +352,221 @@ def test_detect_alignment_force_head_tail_lock_skips_dense_on_reject(
     assert build_doc.call_args.kwargs.get("force") is True
     assert doc.evidence.get("head_tail_forced") == 1
     assert any("forced head/tail lock" in note for note in doc.notes)
+
+
+def test_detect_alignment_auto_linear_skips_appearance_and_dense(
+    tmp_path: Path,
+) -> None:
+    base_media = tmp_path / "base.mkv"
+    donor_media = tmp_path / "donor.mkv"
+    base_media.write_bytes(b"fake")
+    donor_media.write_bytes(b"fake")
+    work = tmp_path / "align"
+    frames = _fake_extract(base_media, tmp_path / "frames", role="base")
+    report = VisualMatchReport(
+        base_path=base_media,
+        donor_path=donor_media,
+        base_frames=frames,
+        donor_frames=frames,
+        matches=[],
+        params={"activity_sample_period": 1.0, "match_method": "perception_only"},
+    )
+    lock = HeadTailLockResult(
+        start=None,
+        end=None,
+        speed=1.0,
+        offset_seconds=0.0,
+        accepted=True,
+        status="auto_linear",
+    )
+
+    with (
+        patch(
+            "jarvis_media_processor.alignment.detect.analyze_media_audio",
+            side_effect=[_audio(base_media, role="base"), _audio(donor_media, role="donor")],
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.perceive_media_visuals",
+            return_value=report,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_head_tail_lock_from_report",
+        ) as appearance,
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_auto_linear_lock_from_report",
+            return_value=lock,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.alignment_from_head_tail_lock",
+            return_value=_cheap_alignment(),
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.match_perceived_visuals"
+        ) as match_dense,
+        patch(
+            "jarvis_media_processor.alignment.detect.refine_alignment_audio_offset",
+            side_effect=lambda doc, *args, **kwargs: (doc, type("R", (), {"applied": False})()),
+        ),
+    ):
+        doc = detect_alignment(
+            base_media,
+            donor_media,
+            work,
+            settings=Settings(_env_file=None),
+            auto_linear_lock=True,
+        )
+
+    appearance.assert_not_called()
+    match_dense.assert_not_called()
+    assert any("automatic linear lock" in note for note in doc.notes)
+
+
+def test_detect_alignment_falls_back_to_auto_linear_after_strategy0_miss(
+    tmp_path: Path,
+) -> None:
+    base_media = tmp_path / "base.mkv"
+    donor_media = tmp_path / "donor.mkv"
+    base_media.write_bytes(b"fake")
+    donor_media.write_bytes(b"fake")
+    work = tmp_path / "align"
+    frames = _fake_extract(base_media, tmp_path / "frames", role="base")
+    report = VisualMatchReport(
+        base_path=base_media,
+        donor_path=donor_media,
+        base_frames=frames,
+        donor_frames=frames,
+        matches=[],
+        params={"activity_sample_period": 1.0, "match_method": "perception_only"},
+    )
+    appearance = HeadTailLockResult(
+        start=None,
+        end=None,
+        speed=None,
+        offset_seconds=None,
+        accepted=False,
+        status="missing_lock",
+    )
+    linear = HeadTailLockResult(
+        start=None,
+        end=None,
+        speed=1.0,
+        offset_seconds=0.0,
+        accepted=True,
+        status="auto_linear",
+    )
+
+    with (
+        patch(
+            "jarvis_media_processor.alignment.detect.analyze_media_audio",
+            side_effect=[_audio(base_media, role="base"), _audio(donor_media, role="donor")],
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.perceive_media_visuals",
+            return_value=report,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_head_tail_lock_from_report",
+            return_value=appearance,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_auto_linear_lock_from_report",
+            return_value=linear,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.alignment_from_head_tail_lock",
+            return_value=_cheap_alignment(),
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.match_perceived_visuals"
+        ) as match_dense,
+        patch(
+            "jarvis_media_processor.alignment.detect.refine_alignment_audio_offset",
+            side_effect=lambda doc, *args, **kwargs: (doc, type("R", (), {"applied": False})()),
+        ),
+    ):
+        doc = detect_alignment(
+            base_media,
+            donor_media,
+            work,
+            settings=Settings(_env_file=None),
+        )
+
+    match_dense.assert_not_called()
+    assert any("automatic linear lock" in note for note in doc.notes)
+
+
+def test_detect_alignment_user_locks_override_auto_linear(tmp_path: Path) -> None:
+    base_media = tmp_path / "base.mkv"
+    donor_media = tmp_path / "donor.mkv"
+    base_media.write_bytes(b"fake")
+    donor_media.write_bytes(b"fake")
+    work = tmp_path / "align"
+    frames = _fake_extract(base_media, tmp_path / "frames", role="base")
+    report = VisualMatchReport(
+        base_path=base_media,
+        donor_path=donor_media,
+        base_frames=frames,
+        donor_frames=frames,
+        matches=[],
+        params={"activity_sample_period": 1.0, "match_method": "perception_only"},
+    )
+    lock = HeadTailLockResult(
+        start=None,
+        end=None,
+        speed=1.0,
+        offset_seconds=0.0,
+        accepted=True,
+        status="user_linear",
+    )
+    spec = UserHeadTailLockSpec(
+        head_base=1.0,
+        head_donor=1.0,
+        tail_base=10.0,
+        tail_donor=10.0,
+    )
+
+    with (
+        patch(
+            "jarvis_media_processor.alignment.detect.analyze_media_audio",
+            side_effect=[_audio(base_media, role="base"), _audio(donor_media, role="donor")],
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.perceive_media_visuals",
+            return_value=report,
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_user_head_tail_locks_from_report",
+            return_value=lock,
+        ) as user_lock,
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_head_tail_lock_from_report",
+        ) as appearance,
+        patch(
+            "jarvis_media_processor.alignment.detect.evaluate_auto_linear_lock_from_report",
+        ) as linear,
+        patch(
+            "jarvis_media_processor.alignment.detect.alignment_from_head_tail_lock",
+            return_value=_cheap_alignment(),
+        ),
+        patch(
+            "jarvis_media_processor.alignment.detect.match_perceived_visuals"
+        ) as match_dense,
+        patch(
+            "jarvis_media_processor.alignment.detect.refine_alignment_audio_offset",
+            side_effect=lambda doc, *args, **kwargs: (doc, type("R", (), {"applied": False})()),
+        ),
+    ):
+        doc = detect_alignment(
+            base_media,
+            donor_media,
+            work,
+            settings=Settings(_env_file=None),
+            auto_linear_lock=True,
+            user_head_tail_locks=spec,
+        )
+
+    user_lock.assert_called_once()
+    appearance.assert_not_called()
+    linear.assert_not_called()
+    match_dense.assert_not_called()
+    assert any("user-pinned head/tail lock" in note for note in doc.notes)

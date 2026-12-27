@@ -51,6 +51,7 @@ class JobParams(BaseModel):
     output_path: Path
     use_video: bool = True
     force_head_tail_lock: bool = False
+    auto_linear_lock: bool = False
     head_lock_base: float | None = None
     head_lock_donor: float | None = None
     tail_lock_base: float | None = None

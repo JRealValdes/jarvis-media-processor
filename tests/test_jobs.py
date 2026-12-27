@@ -124,12 +124,16 @@ def test_default_idempotency_key_stable(tmp_path: Path) -> None:
         tail_lock_donor=5381.0,
         lock_by_shot_cut=True,
     )
+    k8 = default_idempotency_key(
+        a, b, o, use_video=True, fine_warp=True, auto_linear_lock=True
+    )
     assert k1 == k2
     assert k1 != k3
     assert k1 != k4
     assert k1 != k5
     assert k1 != k6
     assert k1 != k7
+    assert k1 != k8
 
 
 def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -45,6 +45,16 @@ def job_submit(
             ),
         ),
     ] = False,
+    auto_linear_lock: Annotated[
+        bool,
+        typer.Option(
+            "--auto-linear-lock",
+            help=(
+                "Find the activity-coincidence line automatically and place "
+                "head/tail locks on it. Skips appearance-based lock search."
+            ),
+        ),
+    ] = False,
     head_lock_base: Annotated[
         float | None,
         typer.Option(
@@ -179,6 +189,7 @@ def job_submit(
             output,
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
+            auto_linear_lock=auto_linear_lock,
             head_lock_base=head_lock_base,
             head_lock_donor=head_lock_donor,
             tail_lock_base=tail_lock_base,
