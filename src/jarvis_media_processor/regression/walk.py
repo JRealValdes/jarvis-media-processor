@@ -37,6 +37,7 @@ class CurveWalkFixture(BaseModel):
     expected_missing_base_intervals: list[TimelineInterval] = Field(
         default_factory=list
     )
+    curve_walk_skipped: bool = False
     notes: list[str] = Field(default_factory=list)
 
     def write_json(self, path: Path | str) -> Path:

@@ -98,6 +98,39 @@ def test_apply_offset_delta_updates_global_and_segments() -> None:
     ].donor_start == pytest.approx(0.0)
 
 
+def test_apply_offset_delta_clamps_donor_eof_and_keeps_speed() -> None:
+    doc = AlignmentDocument(
+        strategy=SyncStrategyLevel.CONSTANT_SPEED,
+        confidence=1.0,
+        global_offset_seconds=0.20,
+        global_speed=0.96,
+        segments=[
+            AlignmentSegment(
+                base_start=0.0,
+                base_end=100.0,
+                donor_start=0.20,
+                donor_end=96.20,
+                speed=0.96,
+                offset_seconds=0.20,
+                confidence=1.0,
+            )
+        ],
+    )
+    updated = apply_offset_delta(
+        doc,
+        -0.10,
+        base_duration=100.0,
+        donor_duration=95.50,
+    )
+    seg = updated.segments[0]
+    assert seg.donor_end == pytest.approx(95.50)
+    assert seg.donor_end <= 95.50 + 1e-9
+    base_span = seg.base_end - seg.base_start
+    donor_span = seg.donor_end - seg.donor_start
+    assert donor_span == pytest.approx(seg.speed * base_span, abs=1e-6)
+    assert seg.base_end < 100.0
+
+
 def test_refine_skips_piecewise() -> None:
     doc = AlignmentDocument(
         strategy=SyncStrategyLevel.PIECEWISE,

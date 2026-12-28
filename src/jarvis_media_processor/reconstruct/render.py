@@ -121,7 +121,11 @@ def render_placements(
             placement.donor_end,
         )
         donor_chunk = _ensure_2d(donor_chunk)
-        source_duration = max(1e-6, placement.donor_end - placement.donor_start)
+        declared_source = max(1e-6, placement.donor_end - placement.donor_start)
+        actual_source = max(1e-6, donor_chunk.shape[-1] / float(sample_rate))
+        # Use the audio that actually exists. A declared donor_end past EOF
+        # would otherwise stretch a short chunk across the full base span.
+        source_duration = min(declared_source, actual_source)
         # Honor placement.speed (donor≈speed·base+offset). Stretching to the
         # declared base span when donor_end was EOF-clamped silently changes
         # the rate and causes post-cut lag drift.

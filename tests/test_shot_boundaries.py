@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
+
+import pytest
 
 from jarvis_media_processor.video.match import match_frames
 from jarvis_media_processor.video.models import SampledFrame
-from jarvis_media_processor.video.shots import detect_shot_boundaries, shot_boundary_times
+from jarvis_media_processor.video.shots import (
+    detect_shot_boundaries,
+    detect_shot_times_in_span,
+    shot_boundary_times,
+)
 
 
 def _frame(t: float, phash: str) -> SampledFrame:
@@ -58,3 +66,41 @@ def test_match_frames_marks_and_boosts_shot_anchors() -> None:
     shot_matches = [m for m in matches if m.shot_anchor]
     assert shot_matches
     assert all(m.confidence >= 0.15 for m in shot_matches)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg required")
+def test_span_shot_detect_finds_cut_inside_named_second(tmp_path: Path) -> None:
+    media = tmp_path / "cut.mp4"
+    # Distinct patterned shots: 2.0s testsrc then 2.0s smpte bars at 25 fps.
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=25:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=size=320x240:rate=25:duration=2",
+            "-filter_complex",
+            "concat=n=2:v=1:a=0",
+            "-pix_fmt",
+            "yuv420p",
+            str(media),
+        ],
+        check=True,
+    )
+    cuts = detect_shot_times_in_span(
+        str(media),
+        str(tmp_path / "span"),
+        start_seconds=2.0,
+        end_seconds=3.0,
+        role="base",
+    )
+    assert len(cuts) == 1
+    assert 1.95 <= cuts[0] <= 2.05

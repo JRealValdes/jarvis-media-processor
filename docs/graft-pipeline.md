@@ -9,7 +9,7 @@ End-to-end CLI shape:
 align → reconstruct → fine-warp → mux → [optimize if oversized]
 ```
 
-`jmp job` / `batch` / `schedule` run that chain (fine-warp on by default).
+`jmp job` / `batch` / `schedule` run that chain. Fine-warp stays on for the dense path. After a head/tail lock recipe it is skipped by default (`--fine-warp` forces it; `--skip-fine-warp` skips it on any path).
 
 ---
 
@@ -61,7 +61,7 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 | Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
 | Activity sync / chunking | Coarse speed/offset from activity envelopes | Pairs + optional `activity_sync.json` |
 
-Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp and post-export audit still run.
+Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp is also skipped unless `--fine-warp` is set. Post-export audit still runs.
 
 If appearance-based strategy-0 misses or rejects, align tries an automatic linear lock: correlate activity envelopes for the line of maximum coincidence, place head and tail locks on that prediction, then probe the interior. If the two-point refit drifts from that activity line, the recipe keeps the activity line. High cross-version pHash distance does not veto a strong activity lock. Recuts that do not follow one line still fall back to the dense pipeline.
 
@@ -69,9 +69,9 @@ Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `
 
 `--auto-linear-lock` (align / job / batch / schedule) skips appearance-based lock search and uses the activity-coincidence line directly. That is the unattended path when many files need the same kind of straight-line map without per-title timestamps. User-pinned locks stay the override when both are present.
 
-Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration.
+Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration. Reconstruct keeps that extrapolated donor audio; the span before the head lock is not treated as surplus.
 
-User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects that whole second. Shot cuts are detected per timeline. If the second contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named second is an error. User-pinned locks skip automatic lock search and dense curve-walk.
+User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects a window starting at that whole second. Default window is 1s; `--lock-shot-window 2` covers two seconds when the cut is doubtful. Shot cuts are detected per timeline at frame precision inside that window, not from the 1 fps perception sample. If the window contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named window is an error. User-pinned locks skip automatic lock search and dense curve-walk. The fitted line is extrapolated to the start and end of both timelines; head/tail donor audio is kept and is not marked surplus. If the mapped donor end would pass the donor file, the keep span shrinks on both timelines so `donor ≈ speed × base + offset` still holds. Jobs that accept this recipe skip fine-warp unless `--fine-warp` is set.
 
 ### 3. Curve-walk (structure on the donor/base)
 
@@ -114,6 +114,8 @@ Regression: plan from golden segments without rendering WAV. Full render still n
 
 ### 6. Fine-warp — residual lip-sync
 
+Job default: **run** after the dense pipeline; **skip** after a head/tail lock recipe. Override with `--fine-warp` or `--skip-fine-warp`.
+
 Compares reconstructed WAV to **base track 0** via **onset envelopes** (not dialogue landmark snapping). Builds a **dense, slowly varying lag field** `L(t)` (local windows + pillars, interpolated) and remaps with `out[t] = recon[t + L(t)]`.
 
 That is **not** one film-wide delay. As `L(t)` drifts, local regions effectively advance or retard (mild stretch/compress of the timeline), within a small lag radius (default ±1 s). It does **not** re-cut surplus/missing or recompute piecewise `speed` segments — those stay from estimate/reconstruct.
@@ -151,8 +153,8 @@ See also [docs/fine-warp.md](fine-warp.md).
 
 | Fixture | Stages locked in CI |
 |---------|---------------------|
-| `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan |
-| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge when graft logic or fixtures may change) |
+| `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan. Head/tail lock anchors re-fit the frozen linear map instead of dense matches. |
+| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge when graft logic or fixtures may change). Head/tail lock anchors set `curve_walk_skipped` because that recipe did not run walk. |
 | Synthetic fixtures / unit tests | Walk mechanics, clamps, bridges, etc. |
 
 Pack both JSON files with `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"` while media still exists. Use opaque slugs only (no real film titles in the repo). Private title↔slug map: `.jmp/regression-anchors.local.json`. After packing, MKVs can be deleted until you need to **re-capture** perception.

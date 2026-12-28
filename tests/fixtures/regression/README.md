@@ -18,7 +18,7 @@ Private title ↔ slug map (local only): `.jmp/regression-anchors.local.json`.
 
 **Fast** (default `pytest`, `-m 'not slow'`):
 
-1. **Align replay** from `skeleton.json`
+1. **Align replay** from `skeleton.json` (dense matches, or head/tail lock times)
 2. **Reconstruct plan** from expected segments
 
 **Slow / nightly** (`pytest -m slow`):

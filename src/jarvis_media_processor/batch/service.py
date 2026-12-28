@@ -33,7 +33,7 @@ def classify_pair(
     *,
     retry: bool = False,
     use_video: bool = True,
-    fine_warp: bool = True,
+    fine_warp: bool | None = None,
     force_head_tail_lock: bool = False,
     auto_linear_lock: bool = False,
 ) -> tuple[PairDisposition, str, JobRecord | None]:
@@ -110,7 +110,7 @@ def run_batch(
     use_video: bool = True,
     force_head_tail_lock: bool = False,
     auto_linear_lock: bool = False,
-    fine_warp: bool = True,
+    fine_warp: bool | None = None,
     donor_language: str = "spa",
     donor_title: str = "Spanish (reconstructed)",
     cleanup_workspace_on_success: bool | None = None,

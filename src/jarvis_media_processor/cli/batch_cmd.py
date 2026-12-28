@@ -12,6 +12,7 @@ from jarvis_media_processor.batch.pairing import discover_pairs
 from jarvis_media_processor.batch.service import resolve_batch_dirs, run_batch
 from jarvis_media_processor.batch.store import BatchStore, BatchStoreError
 from jarvis_media_processor.config import get_settings
+from jarvis_media_processor.jobs.pipeline import cli_fine_warp_request
 
 batch_app = typer.Typer(
     name="batch",
@@ -112,6 +113,16 @@ def batch_run(
         bool,
         typer.Option("--skip-fine-warp", help="Mux reconstructed WAV without fine-warp."),
     ] = False,
+    force_fine_warp: Annotated[
+        bool,
+        typer.Option(
+            "--fine-warp",
+            help=(
+                "Run fine-warp even after a head/tail lock. "
+                "Head/tail jobs skip fine-warp by default."
+            ),
+        ),
+    ] = False,
     cleanup: Annotated[
         bool,
         typer.Option(
@@ -139,7 +150,10 @@ def batch_run(
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
             auto_linear_lock=auto_linear_lock,
-            fine_warp=not skip_fine_warp,
+            fine_warp=cli_fine_warp_request(
+                skip_fine_warp=skip_fine_warp,
+                force_fine_warp=force_fine_warp,
+            ),
             donor_language=donor_language,
             donor_title=donor_title,
             cleanup_workspace_on_success=cleanup or None,

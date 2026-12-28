@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -270,6 +271,108 @@ def extract_sampled_frames(
     paths = sorted(out.glob(frame_glob_pattern(image_format)))
     for index, path in enumerate(paths):
         time_seconds = index / sample_fps if sample_fps > 0 else float(index)
+        with Image.open(path) as img:
+            phash = str(
+                compute_phash(
+                    img,
+                    hash_size=cfg.video_phash_size,
+                    target_size=cfg.video_normalize_size,
+                    crop_bars=cfg.video_crop_letterbox,
+                )
+            )
+        frames.append(
+            SampledFrame(
+                time_seconds=time_seconds,
+                path=path.resolve(),
+                phash=phash,
+                role=role,
+            )
+        )
+    return frames
+
+
+_SHOWINFO_PTS = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+
+def extract_span_frames(
+    source: Path | str,
+    output_dir: Path | str,
+    *,
+    start_seconds: float,
+    end_seconds: float,
+    role: str | None = None,
+    settings: Settings | None = None,
+    pad_seconds: float = 0.25,
+) -> list[SampledFrame]:
+    """Extract native-rate frames covering ``[start_seconds, end_seconds)``.
+
+    A short pad before ``start_seconds`` is included so the first in-window
+    frame can be compared with its predecessor for shot-cut detection.
+    Seek is placed after ``-i`` so timestamps stay accurate.
+    """
+    cfg = settings or get_settings()
+    src = Path(source)
+    if not src.is_file():
+        raise MediaFileNotFoundError(f"Media file not found: {src}")
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    _clear_extract_dir(out)
+
+    start = max(0.0, float(start_seconds))
+    end = max(start + 0.04, float(end_seconds))
+    seek = max(0.0, start - max(0.0, float(pad_seconds)))
+    duration = (end - seek) + 0.08
+    image_format = normalize_extract_image_format(cfg.video_extract_image_format)
+    max_edge = int(cfg.video_extract_max_edge)
+    jpeg_quality = int(cfg.video_extract_jpeg_quality)
+    ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
+    pattern = out / f"frame_%04d.{image_format}"
+    vf = (
+        f"scale={max_edge}:{max_edge}:force_original_aspect_ratio=decrease,"
+        "showinfo"
+    )
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-i",
+        str(src),
+        "-ss",
+        f"{seek:.3f}",
+        "-t",
+        f"{duration:.3f}",
+        "-vf",
+        vf,
+        "-fps_mode",
+        "passthrough",
+    ]
+    if image_format == "jpg":
+        cmd.extend(["-q:v", str(jpeg_quality)])
+    cmd.append(str(pattern))
+    completed = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode != 0:
+        stderr = (completed.stderr or "").strip()
+        raise RuntimeError(f"FFmpeg span extraction failed for {src}: {stderr}")
+
+    pts_times = [float(m.group(1)) for m in _SHOWINFO_PTS.finditer(completed.stderr or "")]
+    paths = sorted(out.glob(frame_glob_pattern(image_format)))
+    if not paths:
+        raise RuntimeError(f"No frames extracted from {src} in [{start:.3f}, {end:.3f})")
+    # Accurate output seeking often resets pts_time to ~0; restore source time.
+    pts_are_relative = bool(pts_times) and seek > 0.05 and pts_times[0] < seek - 0.05
+    frames: list[SampledFrame] = []
+    for index, path in enumerate(paths):
+        if index < len(pts_times):
+            time_seconds = pts_times[index] + (seek if pts_are_relative else 0.0)
+        else:
+            time_seconds = seek + float(index) / 25.0
         with Image.open(path) as img:
             phash = str(
                 compute_phash(

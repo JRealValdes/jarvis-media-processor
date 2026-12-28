@@ -67,6 +67,7 @@ class UserHeadTailLockSpec:
     tail_base: float
     tail_donor: float
     shot_cut: bool = False
+    shot_window_seconds: float = 1.0
 
     def validate(self) -> None:
         times = (self.head_base, self.head_donor, self.tail_base, self.tail_donor)
@@ -76,6 +77,10 @@ class UserHeadTailLockSpec:
             raise HeadTailLockError("Tail base lock must be after the head base lock.")
         if self.tail_donor <= self.head_donor:
             raise HeadTailLockError("Tail donor lock must be after the head donor lock.")
+        if self.shot_cut and float(self.shot_window_seconds) not in {1.0, 2.0}:
+            raise HeadTailLockError(
+                "Shot-cut lock windows must be 1 or 2 seconds."
+            )
 
 
 def parse_user_head_tail_locks(
@@ -85,6 +90,7 @@ def parse_user_head_tail_locks(
     tail_base: float | None,
     tail_donor: float | None,
     shot_cut: bool = False,
+    shot_window_seconds: float = 1.0,
 ) -> UserHeadTailLockSpec | None:
     """Build a user lock spec, or ``None`` when no lock times were given."""
     values = (head_base, head_donor, tail_base, tail_donor)
@@ -106,15 +112,25 @@ def parse_user_head_tail_locks(
         tail_base=float(tail_base),
         tail_donor=float(tail_donor),
         shot_cut=bool(shot_cut),
+        shot_window_seconds=float(shot_window_seconds),
     )
     spec.validate()
     return spec
 
 
-def second_window(named_second: float) -> tuple[float, float]:
-    """Half-open one-second window for a user-named second."""
+def second_window(
+    named_second: float, *, window_seconds: float = 1.0
+) -> tuple[float, float]:
+    """Half-open window for a user-named lock second.
+
+    ``window_seconds`` is 1 for a normal exact second, or 2 when the user
+    marks a doubtful range that still contains exactly one shot cut.
+    """
     start = float(math.floor(float(named_second)))
-    return start, start + 1.0
+    width = float(window_seconds)
+    if width not in {1.0, 2.0}:
+        raise HeadTailLockError("Shot-cut lock windows must be 1 or 2 seconds.")
+    return start, start + width
 
 
 def resolve_unique_shot_cut(
@@ -122,26 +138,26 @@ def resolve_unique_shot_cut(
     named_second: float,
     *,
     timeline: str,
+    window_seconds: float = 1.0,
 ) -> float:
-    """Return the unique shot-cut timestamp in the named second.
+    """Return the unique shot-cut timestamp in the named window.
 
     Shot cuts are detected per timeline. Appearance is not compared across
-    versions: a unique cut in that second is trusted as the lock time.
+    versions: a unique cut in that window is trusted as the lock time.
     """
-    lo, hi = second_window(named_second)
-    hits = sorted({float(t) for t in shot_times if lo <= float(t) < hi})
+    lo, hi = second_window(named_second, window_seconds=window_seconds)
+    hits = sorted({round(float(t), 3) for t in shot_times if lo <= float(t) < hi})
     if len(hits) == 1:
         return hits[0]
     if not hits:
         raise HeadTailLockError(
-            f"No shot cut on the {timeline} timeline in second "
-            f"[{lo:.0f}, {hi:.0f}). Pick a second with exactly one cut, "
-            "or a slightly different second."
+            f"No shot cut on the {timeline} timeline in "
+            f"[{lo:.0f}, {hi:.0f}). Pick a window with exactly one cut."
         )
     shown = ", ".join(f"{t:.3f}" for t in hits)
     raise HeadTailLockError(
-        f"{len(hits)} shot cuts on the {timeline} timeline in second "
-        f"[{lo:.0f}, {hi:.0f}) ({shown}). Pick a second with exactly one cut."
+        f"{len(hits)} shot cuts on the {timeline} timeline in "
+        f"[{lo:.0f}, {hi:.0f}) ({shown}). Pick a window with exactly one cut."
     )
 
 
@@ -1291,6 +1307,12 @@ def _keeps_from_linear_cuts(
         donor_end_seg = speed * base_end + offset_now
         donor_start_seg = max(0.0, donor_cursor)
         donor_end_seg = min(donor_end, max(donor_start_seg + 0.5, donor_end_seg))
+        # Keep donor ≈ speed * base + offset when the donor file ends first.
+        # Clamping only donor_end and stretching later would drift the whole title.
+        if speed > 1e-9 and donor_end_seg + 1e-6 < speed * base_end + offset_now:
+            base_end = (donor_end_seg - offset_now) / speed
+        if base_end - base_cursor < 1.0:
+            return
         keeps.append(
             AlignmentSegment(
                 base_start=base_cursor,
@@ -1400,49 +1422,49 @@ def alignment_from_head_tail_lock(
         )
     if not segments:
         return None
-    unrelated = [
-        TimelineInterval(
-            start=max(0.0, a),
-            end=min(donor_duration, b),
-            timeline="donor",
-            reason="head_tail_surplus",
+    user_pinned = str(result.status).startswith("user_")
+    if user_pinned:
+        # User locks assert one linear map. Keep the extrapolated audio;
+        # do not carve donor head/tail or interior spans as surplus.
+        segments = _keeps_from_linear_cuts(
+            start_base=0.0,
+            end_base=float(base_duration),
+            start_donor=max(0.0, float(result.offset_seconds)),
+            speed=float(result.speed),
+            offset=float(result.offset_seconds),
+            surplus=[],
+            missing=[],
+            donor_end=float(donor_duration),
+            confidence=max(0.55, float(result.probe_ok_ratio)),
         )
-        for a, b in result.surplus_donor
-        if b > a
-    ]
-    donor_head_end = 0.0
-    if result.offset_seconds is not None and float(result.offset_seconds) > 1.0:
-        # Extrapolated map: unused donor leader is before the fitted offset,
-        # not before an interior head lock.
-        donor_head_end = float(result.offset_seconds)
-    elif result.start is not None and result.start.donor_time > 1.0:
-        donor_head_end = float(result.start.donor_time)
-    if donor_head_end > 1.0:
-        unrelated.insert(
-            0,
+        unrelated = []
+        missing = []
+    else:
+        unrelated = [
             TimelineInterval(
-                start=0.0,
-                end=min(donor_duration, donor_head_end),
+                start=max(0.0, a),
+                end=min(donor_duration, b),
                 timeline="donor",
-                reason="head_tail_donor_head",
-            ),
-        )
-    missing = [
-        TimelineInterval(
-            start=max(0.0, a),
-            end=min(base_duration, b),
-            timeline="base",
-            reason="head_tail_missing",
-        )
-        for a, b in result.missing_base
-        if b > a
-    ]
+                reason="head_tail_surplus",
+            )
+            for a, b in result.surplus_donor
+            if b > a
+        ]
+        missing = [
+            TimelineInterval(
+                start=max(0.0, a),
+                end=min(base_duration, b),
+                timeline="base",
+                reason="head_tail_missing",
+            )
+            for a, b in result.missing_base
+            if b > a
+        ]
     strategy = (
         SyncStrategyLevel.PIECEWISE
         if len(segments) > 1 or unrelated or missing
         else SyncStrategyLevel.CONSTANT_SPEED
     )
-    user_pinned = str(result.status).startswith("user_")
     auto_linear = str(result.status).startswith("auto_linear")
     notes = [
         (
@@ -1460,7 +1482,13 @@ def alignment_from_head_tail_lock(
         ),
         *result.notes,
         "Head/tail line extrapolated to the base start and end.",
-        "Fine-warp remains required after reconstruct.",
+        (
+            "User-pinned head/tail lock keeps extrapolated donor audio; "
+            "no surplus carve."
+            if user_pinned
+            else "Head/tail donor head is kept on the extrapolated line."
+        ),
+        "Jobs skip fine-warp after this recipe unless --fine-warp is set.",
     ]
     if force and not result.accepted:
         notes.insert(
@@ -1487,6 +1515,22 @@ def alignment_from_head_tail_lock(
             "head_tail_probe_ok_ratio": float(result.probe_ok_ratio),
             "head_tail_surplus_spans": len(result.surplus_donor),
             "head_tail_missing_spans": len(result.missing_base),
+            **(
+                {
+                    "head_lock_base": float(result.start.base_time),
+                    "head_lock_donor": float(result.start.donor_time),
+                }
+                if result.start is not None
+                else {}
+            ),
+            **(
+                {
+                    "tail_lock_base": float(result.end.base_time),
+                    "tail_lock_donor": float(result.end.donor_time),
+                }
+                if result.end is not None
+                else {}
+            ),
         },
     )
 
@@ -1535,16 +1579,33 @@ def evaluate_user_head_tail_locks(
     if spec.shot_cut:
         if base_shot_times is None or donor_shot_times is None:
             raise HeadTailLockError("Shot-cut locks need detected shot times on both timelines.")
-        head_base = resolve_unique_shot_cut(base_shot_times, spec.head_base, timeline="base head")
-        head_donor = resolve_unique_shot_cut(
-            donor_shot_times, spec.head_donor, timeline="donor head"
+        window = float(spec.shot_window_seconds)
+        head_base = resolve_unique_shot_cut(
+            base_shot_times,
+            spec.head_base,
+            timeline="base head",
+            window_seconds=window,
         )
-        tail_base = resolve_unique_shot_cut(base_shot_times, spec.tail_base, timeline="base tail")
+        head_donor = resolve_unique_shot_cut(
+            donor_shot_times,
+            spec.head_donor,
+            timeline="donor head",
+            window_seconds=window,
+        )
+        tail_base = resolve_unique_shot_cut(
+            base_shot_times,
+            spec.tail_base,
+            timeline="base tail",
+            window_seconds=window,
+        )
         tail_donor = resolve_unique_shot_cut(
-            donor_shot_times, spec.tail_donor, timeline="donor tail"
+            donor_shot_times,
+            spec.tail_donor,
+            timeline="donor tail",
+            window_seconds=window,
         )
         notes.append(
-            "Shot-cut locks trusted unique cuts in the named seconds; "
+            "Shot-cut locks trusted unique cuts in the named windows; "
             "cross-version appearance was not compared."
         )
         notes.append(
@@ -1563,6 +1624,7 @@ def evaluate_user_head_tail_locks(
         tail_base=tail_base,
         tail_donor=tail_donor,
         shot_cut=spec.shot_cut,
+        shot_window_seconds=spec.shot_window_seconds,
     )
     resolved.validate()
     start = _trusted_user_lock(base_time=head_base, donor_time=head_donor, speed=1.0)
@@ -1590,13 +1652,72 @@ def evaluate_user_head_tail_locks(
     )
 
 
+def _dense_shot_times_for_locks(
+    report: object,
+    spec: UserHeadTailLockSpec,
+    *,
+    role: str,
+    workspace: Path | None,
+    settings: object | None,
+) -> list[float]:
+    """Detect shot cuts in each named lock window at frame precision."""
+    from jarvis_media_processor.video.models import VisualMatchReport
+    from jarvis_media_processor.video.shots import detect_shot_times_in_span
+
+    if not isinstance(report, VisualMatchReport):
+        raise TypeError("report must be a VisualMatchReport")
+    media = report.base_path if role == "base" else report.donor_path
+    if workspace is None or not Path(media).is_file():
+        return _shot_times_from_report(report, role=role)
+    named = (
+        (spec.head_base, spec.tail_base)
+        if role == "base"
+        else (spec.head_donor, spec.tail_donor)
+    )
+    times: list[float] = []
+    window = float(spec.shot_window_seconds)
+    for index, named_second in enumerate(named):
+        lo, hi = second_window(named_second, window_seconds=window)
+        span_dir = Path(workspace) / f"{role}_{index}"
+        times.extend(
+            detect_shot_times_in_span(
+                str(media),
+                str(span_dir),
+                start_seconds=lo,
+                end_seconds=hi,
+                role=role,
+                settings=settings,
+            )
+        )
+    return sorted(set(times))
+
+
 def evaluate_user_head_tail_locks_from_report(
     report: object,
     spec: UserHeadTailLockSpec,
+    *,
+    workspace: Path | None = None,
+    settings: object | None = None,
 ) -> HeadTailLockResult:
     """Resolve user locks against a visual perception report."""
-    base_shots = _shot_times_from_report(report, role="base") if spec.shot_cut else None
-    donor_shots = _shot_times_from_report(report, role="donor") if spec.shot_cut else None
+    if spec.shot_cut:
+        base_shots = _dense_shot_times_for_locks(
+            report,
+            spec,
+            role="base",
+            workspace=workspace,
+            settings=settings,
+        )
+        donor_shots = _dense_shot_times_for_locks(
+            report,
+            spec,
+            role="donor",
+            workspace=workspace,
+            settings=settings,
+        )
+    else:
+        base_shots = None
+        donor_shots = None
     return evaluate_user_head_tail_locks(
         spec,
         base_shot_times=base_shots,

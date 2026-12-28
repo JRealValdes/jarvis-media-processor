@@ -53,7 +53,7 @@ Folders named `base` / `donor` at the input root are reserved for this layout an
 
 ## Skip and retry
 
-Classification uses the job store idempotency key derived from resolved base, donor, output, and options (`use_video`, `fine_warp`):
+Classification uses the job store idempotency key derived from resolved base, donor, output, and options (`use_video`, `fine_warp` as auto / on / off):
 
 | Prior job state | Default | With `--retry` |
 |-----------------|---------|----------------|

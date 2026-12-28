@@ -107,7 +107,7 @@ def test_classify_skip_completed_and_failed(tmp_path: Path) -> None:
         output_path=out,
         layout=PairLayout.FLAT,
     )
-    key = default_idempotency_key(base, donor, out, use_video=True, fine_warp=True)
+    key = default_idempotency_key(base, donor, out, use_video=True, fine_warp=None)
     record = store.create(
         JobParams(
             base_path=base,
@@ -148,7 +148,7 @@ def test_classify_in_flight(tmp_path: Path) -> None:
         output_path=out,
         layout=PairLayout.FLAT,
     )
-    key = default_idempotency_key(base, donor, out, use_video=True, fine_warp=True)
+    key = default_idempotency_key(base, donor, out, use_video=True, fine_warp=None)
     record = store.create(
         JobParams(
             base_path=base,
@@ -191,14 +191,14 @@ def test_run_batch_dry_run_and_skip_retry(tmp_path: Path, monkeypatch: pytest.Mo
         incoming / "done" / "donor.mkv",
         done_out,
         use_video=True,
-        fine_warp=True,
+        fine_warp=None,
     )
     bad_key = default_idempotency_key(
         incoming / "bad" / "base.mkv",
         incoming / "bad" / "donor.mkv",
         bad_out,
         use_video=True,
-        fine_warp=True,
+        fine_warp=None,
     )
     done = job_store.create(
         JobParams(
@@ -277,7 +277,7 @@ def test_run_batch_invokes_runner_and_persists(tmp_path: Path) -> None:
         output: Path,
         **_kwargs: object,
     ) -> JobRecord:
-        key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=True)
+        key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=None)
         record = job_store.create(
             JobParams(
                 base_path=base,
@@ -340,7 +340,7 @@ def test_run_batch_uses_batch_temp_dir(tmp_path: Path) -> None:
         store: JobStore,
         **_kwargs: object,
     ) -> JobRecord:
-        key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=True)
+        key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=None)
         record = store.create(
             JobParams(
                 base_path=base,
@@ -386,7 +386,7 @@ def test_run_batch_retry_does_not_corrupt_completed(
         incoming / "ep" / "donor.mkv",
         out,
         use_video=True,
-        fine_warp=True,
+        fine_warp=None,
     )
     record = job_store.create(
         JobParams(

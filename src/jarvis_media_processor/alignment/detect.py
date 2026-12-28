@@ -620,7 +620,10 @@ def detect_alignment(
                 if user_head_tail_locks is not None:
                     try:
                         lock = evaluate_user_head_tail_locks_from_report(
-                            report, user_head_tail_locks
+                            report,
+                            user_head_tail_locks,
+                            workspace=visual_dir / "shot_locks",
+                            settings=cfg,
                         )
                     except HeadTailLockError as exc:
                         raise RuntimeError(str(exc)) from exc

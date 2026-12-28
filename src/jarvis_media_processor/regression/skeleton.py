@@ -33,11 +33,21 @@ class SlimAudio(BaseModel):
     energy_hop_seconds: float = Field(default=0.01, gt=0)
 
 
+class HeadTailLockGolden(BaseModel):
+    """Resolved head/tail lock times frozen from a listen-OK recipe."""
+
+    head_base: float = Field(ge=0)
+    head_donor: float = Field(ge=0)
+    tail_base: float = Field(ge=0)
+    tail_donor: float = Field(ge=0)
+
+
 class RegressionSkeleton(BaseModel):
     """Frozen evidence + expected recipe for one title.
 
     Enough to replay ``detect_alignment_from_artifacts`` (without audio-envelope
     refine) and ``plan_placements`` in CI after the MKVs are deleted.
+    Head/tail lock recipes store resolved lock times instead of dense matches.
     """
 
     slug: str
@@ -49,6 +59,7 @@ class RegressionSkeleton(BaseModel):
     unrelated_donor_intervals: list[TimelineInterval] = Field(default_factory=list)
     missing_base_intervals: list[TimelineInterval] = Field(default_factory=list)
     expected_segments: list[AlignmentSegment] = Field(default_factory=list)
+    head_tail_lock: HeadTailLockGolden | None = None
     notes: list[str] = Field(default_factory=list)
 
     def write_json(self, path: Path | str) -> Path:
