@@ -40,7 +40,7 @@ def _seed_job(
     output: Path,
     state: JobState,
 ) -> str:
-    key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=True)
+    key = default_idempotency_key(base, donor, output, use_video=True, fine_warp=None)
     record = store.create(
         JobParams(
             base_path=base,

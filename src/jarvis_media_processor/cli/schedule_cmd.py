@@ -10,6 +10,7 @@ import typer
 
 from jarvis_media_processor.batch.service import resolve_batch_dirs
 from jarvis_media_processor.config import get_settings
+from jarvis_media_processor.jobs.pipeline import cli_fine_warp_request
 from jarvis_media_processor.schedule.service import (
     plan_scheduled_tick,
     run_scheduled_loop,
@@ -100,6 +101,16 @@ def schedule_plan(
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
     ] = False,
+    force_fine_warp: Annotated[
+        bool,
+        typer.Option(
+            "--fine-warp",
+            help=(
+                "Run fine-warp even after a head/tail lock. "
+                "Head/tail jobs skip fine-warp by default."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Show dedupe plan for the next tick (no jobs created)."""
     try:
@@ -110,7 +121,10 @@ def schedule_plan(
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
             auto_linear_lock=auto_linear_lock,
-            fine_warp=not skip_fine_warp,
+            fine_warp=cli_fine_warp_request(
+                skip_fine_warp=skip_fine_warp,
+                force_fine_warp=force_fine_warp,
+            ),
         )
     except (OSError, ValueError) as exc:
         typer.echo(str(exc), err=True)
@@ -190,6 +204,16 @@ def schedule_tick(
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
     ] = False,
+    force_fine_warp: Annotated[
+        bool,
+        typer.Option(
+            "--fine-warp",
+            help=(
+                "Run fine-warp even after a head/tail lock. "
+                "Head/tail jobs skip fine-warp by default."
+            ),
+        ),
+    ] = False,
     cleanup: Annotated[
         bool,
         typer.Option("--cleanup", help="Cleanup bulky workspace media on success."),
@@ -206,7 +230,10 @@ def schedule_tick(
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
             auto_linear_lock=auto_linear_lock,
-            fine_warp=not skip_fine_warp,
+            fine_warp=cli_fine_warp_request(
+                skip_fine_warp=skip_fine_warp,
+                force_fine_warp=force_fine_warp,
+            ),
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,
         )
@@ -296,6 +323,16 @@ def schedule_loop(
         bool,
         typer.Option("--skip-fine-warp", help="Mux without fine-warp."),
     ] = False,
+    force_fine_warp: Annotated[
+        bool,
+        typer.Option(
+            "--fine-warp",
+            help=(
+                "Run fine-warp even after a head/tail lock. "
+                "Head/tail jobs skip fine-warp by default."
+            ),
+        ),
+    ] = False,
     cleanup: Annotated[
         bool,
         typer.Option("--cleanup", help="Cleanup bulky workspace media on success."),
@@ -314,7 +351,10 @@ def schedule_loop(
             use_video=not no_video,
             force_head_tail_lock=force_head_tail_lock,
             auto_linear_lock=auto_linear_lock,
-            fine_warp=not skip_fine_warp,
+            fine_warp=cli_fine_warp_request(
+                skip_fine_warp=skip_fine_warp,
+                force_fine_warp=force_fine_warp,
+            ),
             cleanup_workspace_on_success=cleanup or None,
             settings=settings,
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -70,7 +71,7 @@ def run_graft_pipeline(
     job_id = record.id
     params = record.params
 
-    tracker = GraftProgressTracker(fine_warp=params.fine_warp)
+    tracker = GraftProgressTracker(fine_warp=params.fine_warp is not False)
     sidecar_json = store.job_dir(job_id) / "progress.json"
     sidecar_log = store.job_dir(job_id) / "progress.log"
     last_logged_line = ""
@@ -257,7 +258,11 @@ def run_graft_pipeline(
         store.save(record)
 
         donor_audio = recon.output_wav
-        if params.fine_warp:
+        run_fine_warp, fine_warp_note = resolve_job_fine_warp(
+            params.fine_warp,
+            alignment_path,
+        )
+        if run_fine_warp:
             _check_cancel(store, job_id)
             emit(70.0, "fine_warp", "Fine-warping reconstructed audio vs base reference")
             fine_dir = work / "fine-warp"
@@ -275,8 +280,8 @@ def run_graft_pipeline(
                 record.artifacts["fine_warp_plan"] = fine.plan_json
             store.save(record)
         else:
-            tracker.skip("fine_warp", "fine_warp skipped by job params")
-            record.notes.append("fine_warp skipped by job params")
+            tracker.skip("fine_warp", fine_warp_note)
+            record.notes.append(fine_warp_note)
 
         _check_cancel(store, job_id)
         emit(85.0, "mux", "Muxing output MKV")
@@ -442,13 +447,60 @@ def _cleanup_intermediates(workspace: Path) -> None:
                     pass
 
 
+def alignment_used_head_tail_lock(alignment_path: Path) -> bool:
+    """Return True when ``alignment.json`` records a head/tail lock recipe."""
+    try:
+        payload = json.loads(alignment_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    evidence = payload.get("evidence") if isinstance(payload, dict) else None
+    if not isinstance(evidence, dict):
+        return False
+    return bool(evidence.get("head_tail_lock"))
+
+
+def resolve_job_fine_warp(
+    requested: bool | None,
+    alignment_path: Path,
+) -> tuple[bool, str]:
+    """Decide whether to run fine-warp for this job.
+
+    ``None`` means auto: skip after a head/tail lock recipe, otherwise run.
+    Explicit ``True`` / ``False`` always win.
+    """
+    if requested is True:
+        return True, "fine_warp enabled by job params"
+    if requested is False:
+        return False, "fine_warp skipped by job params"
+    if alignment_used_head_tail_lock(alignment_path):
+        return False, "fine_warp skipped after head/tail lock"
+    return True, "fine_warp enabled by default"
+
+
+def cli_fine_warp_request(*, skip_fine_warp: bool, force_fine_warp: bool) -> bool | None:
+    """Map CLI flags to JobParams.fine_warp (None = auto)."""
+    if skip_fine_warp and force_fine_warp:
+        raise ValueError("Use only one of --fine-warp and --skip-fine-warp.")
+    if skip_fine_warp:
+        return False
+    if force_fine_warp:
+        return True
+    return None
+
+
+def _fine_warp_key(fine_warp: bool | None) -> str:
+    if fine_warp is None:
+        return "auto"
+    return str(int(fine_warp))
+
+
 def default_idempotency_key(
     base: Path,
     donor: Path,
     output: Path,
     *,
     use_video: bool,
-    fine_warp: bool,
+    fine_warp: bool | None,
     force_head_tail_lock: bool = False,
     auto_linear_lock: bool = False,
     head_lock_base: float | None = None,
@@ -472,7 +524,7 @@ def default_idempotency_key(
         str(Path(donor).resolve()),
         str(Path(output).resolve()),
         f"video={int(use_video)}",
-        f"fine={int(fine_warp)}",
+        f"fine={_fine_warp_key(fine_warp)}",
         f"optimize={opt}",
         f"base_a={base_audio_language or ''}:{base_audio_stream!s}",
         f"donor_match={donor_match_language or ''}:{donor_match_stream!s}",

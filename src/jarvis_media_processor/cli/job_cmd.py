@@ -10,6 +10,7 @@ import typer
 
 from jarvis_media_processor.config import get_settings
 from jarvis_media_processor.jobs.models import JobProgress
+from jarvis_media_processor.jobs.pipeline import cli_fine_warp_request
 from jarvis_media_processor.jobs.progress import format_job_progress_lines
 from jarvis_media_processor.jobs.service import (
     cancel_job,
@@ -111,6 +112,16 @@ def job_submit(
     skip_fine_warp: Annotated[
         bool,
         typer.Option("--skip-fine-warp", help="Mux reconstructed WAV without fine-warp."),
+    ] = False,
+    force_fine_warp: Annotated[
+        bool,
+        typer.Option(
+            "--fine-warp",
+            help=(
+                "Run fine-warp even after a head/tail lock. "
+                "Head/tail jobs skip fine-warp by default."
+            ),
+        ),
     ] = False,
     no_optimize: Annotated[
         bool,
@@ -229,7 +240,10 @@ def job_submit(
             tail_lock_donor=tail_lock_donor,
             lock_by_shot_cut=lock_by_shot_cut,
             lock_shot_window=lock_shot_window,
-            fine_warp=not skip_fine_warp,
+            fine_warp=cli_fine_warp_request(
+                skip_fine_warp=skip_fine_warp,
+                force_fine_warp=force_fine_warp,
+            ),
             optimize_after_mux=False if no_optimize else None,
             donor_language=donor_language,
             donor_title=donor_title,

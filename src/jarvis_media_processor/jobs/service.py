@@ -28,7 +28,7 @@ def submit_and_run(
     tail_lock_donor: float | None = None,
     lock_by_shot_cut: bool = False,
     lock_shot_window: float = 1.0,
-    fine_warp: bool = True,
+    fine_warp: bool | None = None,
     optimize_after_mux: bool | None = None,
     donor_language: str = "spa",
     donor_title: str = "Spanish (reconstructed)",

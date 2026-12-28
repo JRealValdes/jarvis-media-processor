@@ -10,7 +10,9 @@ import pytest
 from jarvis_media_processor.jobs.models import JobParams, JobState
 from jarvis_media_processor.jobs.pipeline import (
     JobCancelled,
+    cli_fine_warp_request,
     default_idempotency_key,
+    resolve_job_fine_warp,
     run_graft_pipeline,
 )
 from jarvis_media_processor.jobs.store import JobStore, JobStoreError
@@ -134,6 +136,33 @@ def test_default_idempotency_key_stable(tmp_path: Path) -> None:
     assert k1 != k6
     assert k1 != k7
     assert k1 != k8
+    k_auto = default_idempotency_key(a, b, o, use_video=True, fine_warp=None)
+    k_skip = default_idempotency_key(a, b, o, use_video=True, fine_warp=False)
+    assert k_auto != k1
+    assert k_auto != k_skip
+
+
+def test_cli_fine_warp_request_maps_flags() -> None:
+    assert cli_fine_warp_request(skip_fine_warp=False, force_fine_warp=False) is None
+    assert cli_fine_warp_request(skip_fine_warp=True, force_fine_warp=False) is False
+    assert cli_fine_warp_request(skip_fine_warp=False, force_fine_warp=True) is True
+    with pytest.raises(ValueError, match="only one"):
+        cli_fine_warp_request(skip_fine_warp=True, force_fine_warp=True)
+
+
+def test_resolve_job_fine_warp_auto_skips_head_tail(tmp_path: Path) -> None:
+    dense = tmp_path / "dense.json"
+    dense.write_text("{}", encoding="utf-8")
+    lock = tmp_path / "lock.json"
+    lock.write_text('{"evidence": {"head_tail_lock": 1}}', encoding="utf-8")
+
+    assert resolve_job_fine_warp(None, dense)[0] is True
+    assert resolve_job_fine_warp(None, lock) == (
+        False,
+        "fine_warp skipped after head/tail lock",
+    )
+    assert resolve_job_fine_warp(True, lock)[0] is True
+    assert resolve_job_fine_warp(False, dense)[0] is False
 
 
 def test_pipeline_cancel_between_stages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -482,3 +511,185 @@ def test_pipeline_optimize_after_mux_when_policy_says_so(
     assert result.state == JobState.SUCCEEDED
     assert out.read_bytes() == b"optimized"
     assert any("optimize applied" in n for n in result.notes)
+
+
+def _mock_pipeline_io(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    record_id: str,
+    *,
+    alignment_json: str,
+) -> tuple[Path, MagicMock, dict[str, Path]]:
+    inspect = MagicMock()
+    inspect.duration_seconds = 12.5
+    inspect.audio_streams = []
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.inspect_media",
+        lambda *a, **k: inspect,
+    )
+    alignment = MagicMock()
+    alignment.model_dump_json.return_value = alignment_json
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.detect_alignment",
+        lambda *a, **k: alignment,
+    )
+    recon_wav = (
+        tmp_path / "jobs" / record_id / "workspace" / "reconstruct" / "donor_on_base.wav"
+    )
+    recon_wav.parent.mkdir(parents=True, exist_ok=True)
+    recon_wav.write_bytes(b"wav")
+    recon = MagicMock()
+    recon.output_wav = recon_wav
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.reconstruct_donor_audio",
+        lambda *a, **k: recon,
+    )
+    fine_wav = recon_wav.with_name("donor_on_base_fine.wav")
+    fine = MagicMock()
+    fine.output_wav = fine_wav
+    fine.plan_json = None
+    warp = MagicMock(return_value=fine)
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.fine_warp_reconstructed_audio",
+        warp,
+    )
+    muxed: dict[str, Path] = {}
+
+    def fake_mux(
+        _base: Path,
+        donor_audio: Path,
+        output_path: Path,
+        **_k: object,
+    ) -> Path:
+        muxed["audio"] = Path(donor_audio)
+        Path(output_path).write_bytes(b"mkv")
+        return Path(output_path)
+
+    monkeypatch.setattr("jarvis_media_processor.jobs.pipeline.mux_mkv", fake_mux)
+    return recon_wav, warp, muxed
+
+
+def test_pipeline_auto_skips_fine_warp_after_head_tail_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            idempotency_key=None,
+        )
+    )
+    recon_wav, warp, muxed = _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json='{"evidence": {"head_tail_lock": 1}}',
+    )
+
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    warp.assert_not_called()
+    assert "fine_warped_wav" not in result.artifacts
+    assert any("skipped after head/tail lock" in n for n in result.notes)
+    assert muxed["audio"] == recon_wav
+
+
+def test_pipeline_auto_runs_fine_warp_on_dense_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            idempotency_key=None,
+        )
+    )
+    _recon_wav, warp, muxed = _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json="{}",
+    )
+
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    warp.assert_called_once()
+    assert "fine_warped_wav" in result.artifacts
+    assert muxed["audio"] == result.artifacts["fine_warped_wav"]
+
+
+def test_pipeline_force_fine_warp_after_head_tail_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            fine_warp=True,
+            idempotency_key=None,
+        )
+    )
+    _recon_wav, warp, _muxed = _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json='{"evidence": {"head_tail_lock": 1}}',
+    )
+
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    warp.assert_called_once()
+    assert "fine_warped_wav" in result.artifacts
+
+
+def test_pipeline_skip_fine_warp_still_skips_dense_recipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            fine_warp=False,
+            idempotency_key=None,
+        )
+    )
+    recon_wav, warp, muxed = _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json="{}",
+    )
+
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    warp.assert_not_called()
+    assert any("skipped by job params" in n for n in result.notes)
+    assert muxed["audio"] == recon_wav

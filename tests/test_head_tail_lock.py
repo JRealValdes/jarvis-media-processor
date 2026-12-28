@@ -255,7 +255,7 @@ def test_linear_accept_emits_alignment_document() -> None:
     assert result.accepted
     assert doc is not None
     assert doc.segments
-    assert "Fine-warp remains required after reconstruct." in doc.notes
+    assert "Jobs skip fine-warp after this recipe unless --fine-warp is set." in doc.notes
 
 
 def test_rejected_lock_emits_recipe_only_when_forced() -> None:

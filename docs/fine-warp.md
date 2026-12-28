@@ -10,6 +10,8 @@ This pass does **not** re-detect surplus ads or missing-base gaps. Structure com
 align → reconstruct → fine-warp → mux
 ```
 
+`jmp job` / `batch` / `schedule` skip fine-warp after a head/tail lock recipe unless `--fine-warp` is set. The dense path still warps unless `--skip-fine-warp` is set. The standalone `jmp fine-warp` command is unchanged.
+
 ```bash
 uv run jmp fine-warp path/to/base.mkv .jmp/reconstruct/donor_on_base.wav -w .jmp/fine-warp
 uv run jmp mux path/to/base.mkv .jmp/fine-warp/donor_on_base_fine.wav -o out.mkv
