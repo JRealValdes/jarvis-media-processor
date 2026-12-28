@@ -1307,6 +1307,12 @@ def _keeps_from_linear_cuts(
         donor_end_seg = speed * base_end + offset_now
         donor_start_seg = max(0.0, donor_cursor)
         donor_end_seg = min(donor_end, max(donor_start_seg + 0.5, donor_end_seg))
+        # Keep donor ≈ speed * base + offset when the donor file ends first.
+        # Clamping only donor_end and stretching later would drift the whole title.
+        if speed > 1e-9 and donor_end_seg + 1e-6 < speed * base_end + offset_now:
+            base_end = (donor_end_seg - offset_now) / speed
+        if base_end - base_cursor < 1.0:
+            return
         keeps.append(
             AlignmentSegment(
                 base_start=base_cursor,

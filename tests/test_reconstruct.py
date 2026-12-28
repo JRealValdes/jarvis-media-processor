@@ -54,6 +54,32 @@ def test_render_preserves_speed_when_donor_end_clamped(tmp_path: Path) -> None:
     assert late < 0.05
 
 
+def test_render_does_not_stretch_past_available_donor_samples() -> None:
+    """A declared donor_end past EOF must not smear the short chunk."""
+    from jarvis_media_processor.reconstruct.models import Placement
+    from jarvis_media_processor.reconstruct.render import render_placements
+
+    sr = 1_000
+    donor = _tone(sr, 4.0, 200.0)
+    placements = [
+        Placement(
+            base_start=0.0,
+            base_end=10.0,
+            donor_start=0.0,
+            donor_end=5.0,
+            speed=0.96,
+            crossfade_seconds=0.0,
+            reliable=True,
+        )
+    ]
+    canvas = render_placements(donor, sr, placements, base_duration=10.0)
+    # Only 4s of donor exists → ~4/0.96 ≈ 4.17s on the base, then silence.
+    early = float(np.sqrt(np.mean(canvas[0, : int(3.5 * sr)] ** 2)))
+    late = float(np.sqrt(np.mean(canvas[0, int(6.0 * sr) : int(9.0 * sr)] ** 2)))
+    assert early > 0.1
+    assert late < 0.05
+
+
 def test_plan_skips_tiny_segments() -> None:
     doc = AlignmentDocument(
         strategy=SyncStrategyLevel.PIECEWISE,

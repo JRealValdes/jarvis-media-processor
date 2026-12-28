@@ -119,11 +119,19 @@ def estimate_fine_audio_offset(
     )
 
 
-def apply_offset_delta(doc: AlignmentDocument, delta_seconds: float) -> AlignmentDocument:
+def apply_offset_delta(
+    doc: AlignmentDocument,
+    delta_seconds: float,
+    *,
+    base_duration: float | None = None,
+    donor_duration: float | None = None,
+) -> AlignmentDocument:
     """Return a copy of ``doc`` with ``delta`` added to the global/segment offsets.
 
     Model remains ``donor ≈ speed * base + offset``; only ``offset`` shifts.
     Segment donor endpoints are remapped with the updated offset (speed kept).
+    When media durations are known, endpoints stay inside the donor file and
+    the base span shrinks with them so reconstruct does not stretch past EOF.
     """
     if abs(delta_seconds) < 1e-9:
         return doc.model_copy(deep=True)
@@ -136,38 +144,37 @@ def apply_offset_delta(doc: AlignmentDocument, delta_seconds: float) -> Alignmen
     for seg in updated.segments:
         speed = seg.speed if seg.speed > 0 else 1.0
         new_offset = float(seg.offset_seconds + delta_seconds)
-        donor_start = float(speed * seg.base_start + new_offset)
-        donor_end = float(speed * seg.base_end + new_offset)
-        # Keep donor times non-negative; clamp span if needed.
-        if donor_end < donor_start:
-            donor_end = donor_start
+        base_start = float(seg.base_start)
+        base_end = float(seg.base_end)
+        donor_start = float(speed * base_start + new_offset)
+        donor_end = float(speed * base_end + new_offset)
         if donor_start < 0.0:
             # Shrink from the left on the base timeline.
-            base_start = max(seg.base_start, (0.0 - new_offset) / speed)
+            base_start = max(base_start, (0.0 - new_offset) / speed)
             donor_start = 0.0
-            donor_end = float(speed * seg.base_end + new_offset)
-            if donor_end < donor_start:
-                donor_end = donor_start + 1e-3
-            new_segments.append(
-                seg.model_copy(
-                    update={
-                        "base_start": float(base_start),
-                        "offset_seconds": new_offset,
-                        "donor_start": donor_start,
-                        "donor_end": max(donor_end, donor_start + 1e-3),
-                    }
-                )
+            donor_end = float(speed * base_end + new_offset)
+        if donor_duration is not None and donor_end > float(donor_duration):
+            donor_end = float(donor_duration)
+            if speed > 1e-9:
+                base_end = (donor_end - new_offset) / speed
+        if base_duration is not None:
+            base_end = min(base_end, float(base_duration))
+            donor_end = min(donor_end, float(speed * base_end + new_offset))
+        if donor_end < donor_start:
+            donor_end = donor_start
+        if base_end - base_start < 1e-3 or donor_end - donor_start < 1e-3:
+            continue
+        new_segments.append(
+            seg.model_copy(
+                update={
+                    "base_start": float(base_start),
+                    "base_end": float(base_end),
+                    "offset_seconds": new_offset,
+                    "donor_start": max(0.0, donor_start),
+                    "donor_end": max(donor_end, donor_start + 1e-3),
+                }
             )
-        else:
-            new_segments.append(
-                seg.model_copy(
-                    update={
-                        "offset_seconds": new_offset,
-                        "donor_start": donor_start,
-                        "donor_end": max(donor_end, donor_start + 1e-3),
-                    }
-                )
-            )
+        )
     updated.segments = new_segments
     return updated
 
@@ -217,7 +224,12 @@ def refine_alignment_audio_offset(
         )
         return out, skipped
 
-    refined = apply_offset_delta(doc, refinement.delta_seconds)
+    refined = apply_offset_delta(
+        doc,
+        refinement.delta_seconds,
+        base_duration=float(base_audio.duration_seconds),
+        donor_duration=float(donor_audio.duration_seconds),
+    )
     refined.notes = [
         *refined.notes,
         (

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from jarvis_media_processor.alignment.head_tail_lock import (
     ContentLock,
@@ -373,7 +374,11 @@ def test_user_pinned_lock_does_not_mark_donor_head_as_surplus() -> None:
     assert len(doc.segments) == 1
     assert doc.segments[0].base_start < 1.0
     assert doc.segments[0].donor_start < 1.0
-    assert doc.segments[0].base_end == 5867.795
+    assert doc.segments[0].donor_end <= 5626.4 + 1e-6
+    base_span = doc.segments[0].base_end - doc.segments[0].base_start
+    donor_span = doc.segments[0].donor_end - doc.segments[0].donor_start
+    assert donor_span == pytest.approx(doc.segments[0].speed * base_span, abs=0.05)
+    assert doc.segments[0].base_end <= 5867.795 + 1e-6
 
 
 def test_two_second_shot_window_accepts_one_cut() -> None:
