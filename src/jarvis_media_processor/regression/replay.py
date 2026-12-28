@@ -7,7 +7,10 @@ from pathlib import Path
 from jarvis_media_processor.alignment.models import AlignmentDocument, SyncStrategyLevel
 from jarvis_media_processor.reconstruct.models import Placement
 from jarvis_media_processor.reconstruct.plan import plan_placements
-from jarvis_media_processor.regression.pack import replay_from_pack_inputs
+from jarvis_media_processor.regression.pack import (
+    replay_from_pack_inputs,
+    replay_head_tail_lock,
+)
 from jarvis_media_processor.regression.skeleton import RegressionSkeleton
 
 # Bundled fixtures live next to tests when installed from the repo checkout.
@@ -37,6 +40,12 @@ def load_skeleton(slug: str, *, root: Path | None = None) -> RegressionSkeleton:
 
 def replay_alignment_from_skeleton(skeleton: RegressionSkeleton) -> AlignmentDocument:
     """Re-run visual-first artifact align from frozen evidence."""
+    if skeleton.head_tail_lock is not None:
+        return replay_head_tail_lock(
+            skeleton.head_tail_lock,
+            base_duration=skeleton.base.duration_seconds,
+            donor_duration=skeleton.donor.duration_seconds,
+        )
     return replay_from_pack_inputs(
         base=skeleton.base,
         donor=skeleton.donor,

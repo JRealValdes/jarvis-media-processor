@@ -46,7 +46,10 @@ def _assert_segments_close(actual, expected, *, time_tol: float = 0.05) -> None:
 @pytest.mark.parametrize("slug", _catalog_slugs())
 def test_align_replay_matches_expected_segments(slug: str) -> None:
     skeleton = load_skeleton(slug)
-    assert skeleton.matches, f"{slug}: skeleton must include visual matches"
+    if skeleton.head_tail_lock is None:
+        assert skeleton.matches, f"{slug}: skeleton must include visual matches"
+    else:
+        assert skeleton.head_tail_lock.tail_base > skeleton.head_tail_lock.head_base
     assert skeleton.expected_segments, f"{slug}: missing expected segments"
 
     doc = replay_alignment_from_skeleton(skeleton)

@@ -153,8 +153,8 @@ See also [docs/fine-warp.md](fine-warp.md).
 
 | Fixture | Stages locked in CI |
 |---------|---------------------|
-| `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan |
-| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge when graft logic or fixtures may change) |
+| `tests/fixtures/regression/<slug>/skeleton.json` | 4 estimate replay + 5 placement plan. Head/tail lock anchors re-fit the frozen linear map instead of dense matches. |
+| `tests/fixtures/regression/<slug>/walk.json` | 3 title curve-walk (`pytest -m slow`; required before merge when graft logic or fixtures may change). Head/tail lock anchors set `curve_walk_skipped` because that recipe did not run walk. |
 | Synthetic fixtures / unit tests | Walk mechanics, clamps, bridges, etc. |
 
 Pack both JSON files with `jmp regression pack <align-workspace> --slug anchor-NN --label "Regression anchor NN"` while media still exists. Use opaque slugs only (no real film titles in the repo). Private title↔slug map: `.jmp/regression-anchors.local.json`. After packing, MKVs can be deleted until you need to **re-capture** perception.

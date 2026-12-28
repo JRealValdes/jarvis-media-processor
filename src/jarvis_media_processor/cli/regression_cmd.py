@@ -22,7 +22,12 @@ regression_app = typer.Typer(
 def regression_pack(
     align_workspace: Annotated[
         Path,
-        typer.Argument(help="Align workspace with visual/, audio_*, activity_sync.json."),
+        typer.Argument(
+            help=(
+                "Align workspace with visual/ and audio_*. Dense jobs also need "
+                "activity_sync.json; head/tail lock jobs use alignment.json."
+            ),
+        ),
     ],
     slug: Annotated[
         str,

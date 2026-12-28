@@ -47,7 +47,9 @@ Local map schema:
 ## Pack flow
 
 1. Locate align workspace for that job (`visual/visual_match_report.json`,
-   `activity_sync.json`, `audio_base/`, `audio_donor/`).
+   `audio_base/`, `audio_donor/`). Dense jobs also need `activity_sync.json`.
+   Head/tail lock jobs use `alignment.json` (resolved lock times) and may omit
+   `activity_sync.json`.
 2. Pick slug:
    - Refresh existing: read `.jmp/regression-anchors.local.json`
    - New: next free `anchor-NN` under `tests/fixtures/regression/`

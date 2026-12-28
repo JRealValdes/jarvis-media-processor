@@ -1515,6 +1515,22 @@ def alignment_from_head_tail_lock(
             "head_tail_probe_ok_ratio": float(result.probe_ok_ratio),
             "head_tail_surplus_spans": len(result.surplus_donor),
             "head_tail_missing_spans": len(result.missing_base),
+            **(
+                {
+                    "head_lock_base": float(result.start.base_time),
+                    "head_lock_donor": float(result.start.donor_time),
+                }
+                if result.start is not None
+                else {}
+            ),
+            **(
+                {
+                    "tail_lock_base": float(result.end.base_time),
+                    "tail_lock_donor": float(result.end.donor_time),
+                }
+                if result.end is not None
+                else {}
+            ),
         },
     )
 

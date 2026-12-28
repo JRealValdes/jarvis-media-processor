@@ -25,6 +25,10 @@ def test_title_curve_walk_matches_frozen_exclusions(slug: str) -> None:
     fixture = load_walk_fixture(slug)
     assert fixture.base_activity_values, f"{slug}: missing activity envelopes"
     assert fixture.base_frames and fixture.donor_frames, f"{slug}: missing pHash frames"
+    if fixture.curve_walk_skipped:
+        assert not fixture.expected_unrelated_donor_intervals
+        assert not fixture.expected_missing_base_intervals
+        return
 
     _pairs, _sync, unrelated, missing, _locks, _notes = replay_curve_walk(fixture)
 
