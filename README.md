@@ -116,7 +116,7 @@ uv run jmp reconstruct path/to/donor.mkv .jmp/alignment/alignment.json --base-du
 Typical path from a base/donor pair to a playable MKV (stages inside `align` and after: [docs/graft-pipeline.md](docs/graft-pipeline.md)):
 
 ```text
-align → reconstruct → fine-warp → mux → [optimize if oversized]
+align → reconstruct → fine-warp → mux → [optimize if oversized] → sync audit
 ```
 
 ```bash
@@ -125,6 +125,7 @@ uv run jmp align path/to/base.mkv path/to/donor.mkv -w .jmp/job
 uv run jmp reconstruct path/to/donor.mkv .jmp/job/alignment.json --base-duration 7200 -w .jmp/job/reconstruct
 uv run jmp fine-warp path/to/base.mkv .jmp/job/reconstruct/donor_on_base.wav -w .jmp/job/fine-warp
 uv run jmp mux path/to/base.mkv .jmp/job/fine-warp/donor_on_base_fine.wav -o out.mkv
+uv run jmp audit out.mkv
 ```
 
 `fine-warp` runs **by default** on the dense `jmp job` / `batch` / `schedule` path (disable with `--skip-fine-warp`). Head/tail lock jobs skip it unless `--fine-warp` is set. It corrects residual lip-sync after reconstruct by comparing the reconstructed WAV to the chosen **base reference audio** (default: first audio stream / track 0; override with `--base-audio-language` / `--base-audio-stream`), building a dense residual lag field from band-limited **onset** envelopes (not dialogue landmark snapping), keeping high-confidence “pillars”, and interpolating elsewhere. Design notes and failure playbook: [docs/fine-warp.md](docs/fine-warp.md).

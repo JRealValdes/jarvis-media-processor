@@ -29,6 +29,7 @@ from jarvis_media_processor.output.optimize import (
 )
 from jarvis_media_processor.reconstruct.fine_warp_pipeline import fine_warp_reconstructed_audio
 from jarvis_media_processor.reconstruct.pipeline import reconstruct_donor_audio
+from jarvis_media_processor.report.sync_audit import audit_grafted_media, write_sync_audit
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def run_graft_pipeline(
     on_progress: ProgressCallback | None = None,
     cleanup_workspace_on_success: bool = False,
 ) -> JobRecord:
-    """Run align → reconstruct → [fine-warp] → mux → [optimize] for ``record``.
+    """Run align → reconstruct → [fine-warp] → mux → [optimize] → sync audit.
 
     Updates the store after each stage. Sources are never overwritten.
     Post-mux optimize runs only when enabled and size/codec gates say it helps.
@@ -309,6 +310,39 @@ def run_graft_pipeline(
             publish=publish,
         )
 
+        _check_cancel(store, job_id)
+        emit(96.0, "sync_audit", "Auditing grafted-vs-base sync on output MKV")
+        audit_dir = work / "sync-audit"
+        try:
+            audit = audit_grafted_media(
+                out,
+                settings=cfg,
+                base_language=params.base_audio_language or "eng",
+                graft_language=params.donor_language,
+                base_stream=params.base_audio_stream,
+                work_dir=audit_dir,
+            )
+        except Exception as exc:
+            raise JobPipelineError(
+                "sync_audit_error",
+                f"Post-mux sync audit failed: {exc}",
+                stage="sync_audit",
+            ) from exc
+        audit_path = write_sync_audit(audit, audit_dir / "sync_audit.json")
+        record.artifacts["sync_audit"] = audit_path
+        record.notes.append(audit.summary_line())
+        if audit.status == "fail":
+            detail = "; ".join(f.message for f in audit.findings if f.severity == "error")
+            raise JobPipelineError(
+                "sync_audit_failed",
+                detail or audit.summary_line(),
+                stage="sync_audit",
+            )
+        if audit.status == "review":
+            record.notes.append("Sync audit needs review.")
+        publish(tracker.finish("sync_audit", audit.summary_line()))
+        store.save(record)
+
         if cleanup_workspace_on_success:
             _cleanup_intermediates(work)
             record.notes.append("Cleaned intermediate workspace files after success.")
@@ -428,7 +462,7 @@ def _maybe_optimize_after_mux(
 
 def _cleanup_intermediates(workspace: Path) -> None:
     """Remove bulky intermediates; keep JSON plans/reports if present."""
-    for name in ("align", "reconstruct", "fine-warp"):
+    for name in ("align", "reconstruct", "fine-warp", "sync-audit"):
         path = workspace / name
         if not path.is_dir():
             continue

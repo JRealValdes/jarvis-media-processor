@@ -16,6 +16,23 @@ from jarvis_media_processor.jobs.pipeline import (
     run_graft_pipeline,
 )
 from jarvis_media_processor.jobs.store import JobStore, JobStoreError
+from jarvis_media_processor.report.sync_audit import SyncAuditResult
+
+
+def _pass_audit(*_a: object, **_k: object) -> SyncAuditResult:
+    return SyncAuditResult(
+        status="pass",
+        path="out.mkv",
+        duration_seconds=12.5,
+        base_stream=0,
+        graft_stream=1,
+        trusted_n=8,
+        probe_n=10,
+        start_trusted_n=3,
+        median_lag=0.0,
+        start_median_lag=0.0,
+        max_abs_lag=0.04,
+    )
 
 
 def _params(tmp: Path, *, key: str | None = "k1") -> JobParams:
@@ -300,11 +317,16 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "jarvis_media_processor.jobs.pipeline.mux_mkv",
         fake_mux,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _pass_audit,
+    )
 
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.SUCCEEDED
     assert result.artifacts["output_mkv"] == out
     assert result.artifacts["fine_warped_wav"] == fine_wav
+    assert "sync_audit" in result.artifacts
     assert out.is_file()
     assert any("optimize_decision:" in n for n in result.notes)
     assert align_kwargs.get("base_audio_stream_index") is None
@@ -423,6 +445,10 @@ def test_pipeline_wires_match_vs_graft_audio_streams(
         "jarvis_media_processor.jobs.pipeline.mux_mkv",
         fake_mux,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _pass_audit,
+    )
 
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.SUCCEEDED
@@ -487,6 +513,10 @@ def test_pipeline_optimize_after_mux_when_policy_says_so(
         return out
 
     monkeypatch.setattr("jarvis_media_processor.jobs.pipeline.mux_mkv", fake_mux)
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _pass_audit,
+    )
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.should_optimize_output",
         lambda *_a, **_k: OptimizeDecision(True, "test force optimize"),
@@ -566,6 +596,10 @@ def _mock_pipeline_io(
         return Path(output_path)
 
     monkeypatch.setattr("jarvis_media_processor.jobs.pipeline.mux_mkv", fake_mux)
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _pass_audit,
+    )
     return recon_wav, warp, muxed
 
 
@@ -661,6 +695,46 @@ def test_pipeline_force_fine_warp_after_head_tail_lock(
     assert result.state == JobState.SUCCEEDED
     warp.assert_called_once()
     assert "fine_warped_wav" in result.artifacts
+
+
+def test_pipeline_fails_when_sync_audit_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            fine_warp=False,
+            idempotency_key=None,
+        )
+    )
+    _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json="{}",
+    )
+
+    def _fail_audit(*_a: object, **_k: object) -> SyncAuditResult:
+        result = _pass_audit()
+        result.status = "fail"
+        return result
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _fail_audit,
+    )
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.FAILED
+    assert result.error is not None
+    assert result.error.code == "sync_audit_failed"
 
 
 def test_pipeline_skip_fine_warp_still_skips_dense_recipe(

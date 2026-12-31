@@ -7,7 +7,7 @@ This pass does **not** re-detect surplus ads or missing-base gaps. Structure com
 ## Pipeline position
 
 ```text
-align → reconstruct → fine-warp → mux
+align → reconstruct → fine-warp → mux → sync audit
 ```
 
 `jmp job` / `batch` / `schedule` skip fine-warp after a head/tail lock recipe unless `--fine-warp` is set. The dense path still warps unless `--skip-fine-warp` is set. The standalone `jmp fine-warp` command is unchanged.

@@ -22,6 +22,7 @@ GRAFT_STEPS: tuple[str, ...] = (
     "fine_warp",
     "mux",
     "optimize",
+    "sync_audit",
 )
 
 # Relative weights for overall job percent. Optimize is skipped often; leftover
@@ -32,7 +33,8 @@ _STEP_WEIGHTS: dict[str, float] = {
     "reconstruct": 20.0,
     "fine_warp": 15.0,
     "mux": 5.0,
-    "optimize": 15.0,
+    "optimize": 12.0,
+    "sync_audit": 3.0,
 }
 
 
