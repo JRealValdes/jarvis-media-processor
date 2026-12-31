@@ -6,10 +6,10 @@ we use in code, issues, and regression fixtures.
 End-to-end CLI shape:
 
 ```text
-align → reconstruct → fine-warp → mux → [optimize if oversized]
+align → reconstruct → fine-warp → mux → [optimize if oversized] → sync audit
 ```
 
-`jmp job` / `batch` / `schedule` run that chain. Fine-warp stays on for the dense path. After a head/tail lock recipe it is skipped by default (`--fine-warp` forces it; `--skip-fine-warp` skips it on any path).
+`jmp job` / `batch` / `schedule` run that chain. Fine-warp stays on for the dense path. After a head/tail lock recipe it is skipped by default (`--fine-warp` forces it; `--skip-fine-warp` skips it on any path). After the final MKV exists, a post-mux sync audit measures grafted audio against the base reference on the output tracks.
 
 ---
 
@@ -134,6 +134,20 @@ See also [docs/fine-warp.md](fine-warp.md).
 | Output MKV | Base video/audio + donor track (FLAC default) + soft subs if any |
 | Optimized MKV | Size/profile pass when enabled |
 
+### 8. Sync audit — measure the deliverable
+
+`graft_qa` checks the recipe. Fine-warp corrects residual lag on the reconstruct WAV **before** mux. Neither remeasures the muxed tracks.
+
+The sync audit extracts the base reference and grafted audio from the **output MKV**, probes lag across start / body / tail with a wide search window, and writes `sync_audit.json`. It does **not** rewrite audio. Negative lag means the grafted track is early.
+
+| Status | Meaning |
+|--------|---------|
+| `pass` | Enough trusted probes; start measured; no confirmed hard, start, tail, p90, or clustered residual |
+| `review` | Start or coverage could not be measured confidently |
+| `fail` | Confirmed residual exceeds the start / hard / p90 / tail / cluster limits. Isolated spikes are ignored. |
+
+A job fails on `fail`. `review` succeeds with a note. CLI: `jmp audit path/to/graft.mkv`.
+
 ---
 
 ## How this maps to “your” five steps
@@ -145,7 +159,7 @@ See also [docs/fine-warp.md](fine-warp.md).
 | Curve-walk surplus/missing | **3 Curve-walk** |
 | Coarse cut/adjust from that | **4 Estimate** (recipe), then **5 Reconstruct** applies it |
 | Fine study by audio landmarks | Light **audio refine** inside align; the big residual pass is **6 Fine-warp** (onset envelopes, not landmark snap) |
-| Fine adjust | **6 Fine-warp** → **7 Mux** |
+| Fine adjust | **6 Fine-warp** → **7 Mux** → **8 Sync audit** |
 
 ---
 
