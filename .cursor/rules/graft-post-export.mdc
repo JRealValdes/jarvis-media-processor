@@ -13,7 +13,7 @@ After every successful **graft export** (movie or series episode / batch):
 
 1. `ffprobe` / playable MKV checks on the deliverable
 2. `graft_qa` hard findings (nests, rewinds, placement overlaps)
-3. Post-mux sync audit (`sync_audit.json` / `jmp audit`): grafted vs base residual on the output tracks
+3. Post-mux sync audit (`sync_audit.json` / `jmp audit`): grafted vs base residual on the output tracks. Jobs correct a smooth residual once and re-audit; `jmp audit --correct` does the same on an existing file.
 4. Report soft warnings (`low_confidence`, unexplained gaps, sync `review`, etc.)
 
 Prefer per-episode audit in series batches before moving on. If the audit

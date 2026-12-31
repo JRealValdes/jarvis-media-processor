@@ -1488,7 +1488,7 @@ def alignment_from_head_tail_lock(
             if user_pinned
             else "Head/tail donor head is kept on the extrapolated line."
         ),
-        "Jobs skip fine-warp after this recipe unless --fine-warp is set.",
+        "Jobs run fine-warp after this recipe unless --skip-fine-warp is set.",
     ]
     if force and not result.accepted:
         notes.insert(

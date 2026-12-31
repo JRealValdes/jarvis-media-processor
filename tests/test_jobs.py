@@ -17,6 +17,7 @@ from jarvis_media_processor.jobs.pipeline import (
 )
 from jarvis_media_processor.jobs.store import JobStore, JobStoreError
 from jarvis_media_processor.report.sync_audit import SyncAuditResult
+from jarvis_media_processor.report.sync_correct import SyncCorrectResult
 
 
 def _pass_audit(*_a: object, **_k: object) -> SyncAuditResult:
@@ -32,6 +33,19 @@ def _pass_audit(*_a: object, **_k: object) -> SyncAuditResult:
         median_lag=0.0,
         start_median_lag=0.0,
         max_abs_lag=0.04,
+    )
+
+
+def _skip_correct(*_a: object, **kwargs: object) -> SyncCorrectResult:
+    audit = kwargs.get("audit")
+    if not isinstance(audit, SyncAuditResult):
+        audit = _pass_audit()
+    return SyncCorrectResult(
+        applied=False,
+        reason="test skip correction",
+        audit=audit,
+        output_path=Path("out.mkv"),
+        before=audit,
     )
 
 
@@ -167,7 +181,7 @@ def test_cli_fine_warp_request_maps_flags() -> None:
         cli_fine_warp_request(skip_fine_warp=True, force_fine_warp=True)
 
 
-def test_resolve_job_fine_warp_auto_skips_head_tail(tmp_path: Path) -> None:
+def test_resolve_job_fine_warp_auto_runs_head_tail(tmp_path: Path) -> None:
     dense = tmp_path / "dense.json"
     dense.write_text("{}", encoding="utf-8")
     lock = tmp_path / "lock.json"
@@ -175,8 +189,8 @@ def test_resolve_job_fine_warp_auto_skips_head_tail(tmp_path: Path) -> None:
 
     assert resolve_job_fine_warp(None, dense)[0] is True
     assert resolve_job_fine_warp(None, lock) == (
-        False,
-        "fine_warp skipped after head/tail lock",
+        True,
+        "fine_warp enabled by default",
     )
     assert resolve_job_fine_warp(True, lock)[0] is True
     assert resolve_job_fine_warp(False, dense)[0] is False
@@ -321,6 +335,10 @@ def test_pipeline_success_with_mocks(tmp_path: Path, monkeypatch: pytest.MonkeyP
         "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
         _pass_audit,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _skip_correct,
+    )
 
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.SUCCEEDED
@@ -449,6 +467,10 @@ def test_pipeline_wires_match_vs_graft_audio_streams(
         "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
         _pass_audit,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _skip_correct,
+    )
 
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.SUCCEEDED
@@ -516,6 +538,10 @@ def test_pipeline_optimize_after_mux_when_policy_says_so(
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
         _pass_audit,
+    )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _skip_correct,
     )
     monkeypatch.setattr(
         "jarvis_media_processor.jobs.pipeline.should_optimize_output",
@@ -600,10 +626,14 @@ def _mock_pipeline_io(
         "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
         _pass_audit,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _skip_correct,
+    )
     return recon_wav, warp, muxed
 
 
-def test_pipeline_auto_skips_fine_warp_after_head_tail_lock(
+def test_pipeline_auto_runs_fine_warp_after_head_tail_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store = JobStore(tmp_path / "jobs")
@@ -629,10 +659,9 @@ def test_pipeline_auto_skips_fine_warp_after_head_tail_lock(
 
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.SUCCEEDED
-    warp.assert_not_called()
-    assert "fine_warped_wav" not in result.artifacts
-    assert any("skipped after head/tail lock" in n for n in result.notes)
-    assert muxed["audio"] == recon_wav
+    warp.assert_called_once()
+    assert "fine_warped_wav" in result.artifacts
+    assert muxed["audio"] == result.artifacts["fine_warped_wav"]
 
 
 def test_pipeline_auto_runs_fine_warp_on_dense_recipe(
@@ -731,10 +760,66 @@ def test_pipeline_fails_when_sync_audit_fails(
         "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
         _fail_audit,
     )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _skip_correct,
+    )
     result = run_graft_pipeline(record, store)
     assert result.state == JobState.FAILED
     assert result.error is not None
     assert result.error.code == "sync_audit_failed"
+
+
+def test_pipeline_retries_after_correctable_sync_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = JobStore(tmp_path / "jobs")
+    base = tmp_path / "base.mkv"
+    donor = tmp_path / "donor.mkv"
+    out = tmp_path / "out.mkv"
+    base.write_bytes(b"base")
+    donor.write_bytes(b"donor")
+    record = store.create(
+        JobParams(
+            base_path=base,
+            donor_path=donor,
+            output_path=out,
+            fine_warp=False,
+            idempotency_key=None,
+        )
+    )
+    _mock_pipeline_io(
+        tmp_path,
+        monkeypatch,
+        record.id,
+        alignment_json="{}",
+    )
+
+    def _fail_audit(*_a: object, **_k: object) -> SyncAuditResult:
+        result = _pass_audit()
+        result.status = "fail"
+        return result
+
+    def _apply_correct(*_a: object, **_k: object) -> SyncCorrectResult:
+        return SyncCorrectResult(
+            applied=True,
+            reason="smooth residual lag field",
+            audit=_pass_audit(),
+            output_path=out,
+            before=_fail_audit(),
+        )
+
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.audit_grafted_media",
+        _fail_audit,
+    )
+    monkeypatch.setattr(
+        "jarvis_media_processor.jobs.pipeline.correct_grafted_media",
+        _apply_correct,
+    )
+    result = run_graft_pipeline(record, store)
+    assert result.state == JobState.SUCCEEDED
+    assert any("Sync correction applied" in n for n in result.notes)
 
 
 def test_pipeline_skip_fine_warp_still_skips_dense_recipe(
