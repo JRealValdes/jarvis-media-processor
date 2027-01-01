@@ -28,7 +28,8 @@ Canonical detail: [docs/graft-pipeline.md](../../docs/graft-pipeline.md).
  → 5 reconstruct (placements → donor_on_base.wav)
  → 6 fine-warp (onset lag field → donor_on_base_fine.wav)
  → 7 mux [→ optimize]
- → 8 sync audit (post-mux grafted vs base residual; gate, not a rewrite)
+ → 8 sync audit (post-mux grafted vs base residual)
+ → 9 residual correct (only if audit fail is a smooth lag field; then re-audit)
 
 Strategy-0 runs after perception and before dense matching. On accept it writes
 the recipe and skips steps 2–4. Fallback keeps the dense path unchanged.

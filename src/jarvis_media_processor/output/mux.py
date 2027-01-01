@@ -302,6 +302,78 @@ def mux_mkv(
     return out
 
 
+def replace_audio_stream_mkv(
+    media_path: Path | str,
+    audio_path: Path | str,
+    output_path: Path | str,
+    *,
+    audio_stream_index: int,
+    settings: Settings | None = None,
+    language: str | None = None,
+    title: str | None = None,
+    audio_codec: str = "flac",
+) -> Path:
+    """Copy ``media_path`` while replacing one audio stream with ``audio_path``."""
+    cfg = settings or get_settings()
+    media = Path(media_path)
+    audio = Path(audio_path)
+    if not media.is_file():
+        raise MediaFileNotFoundError(f"Media file not found: {media}")
+    if not audio.is_file():
+        raise MediaFileNotFoundError(f"Media file not found: {audio}")
+    out = validate_output_path(Path(output_path), media, audio)
+    info = inspect_media(media, settings=cfg)
+    n_audio = len(info.audio_streams)
+    if audio_stream_index < 0 or audio_stream_index >= n_audio:
+        raise ValueError(
+            f"audio_stream_index {audio_stream_index} out of range for {n_audio} streams"
+        )
+    stream = info.audio_streams[audio_stream_index]
+    ffmpeg = resolve_ffmpeg(cfg.ffmpeg_path)
+    cmd: list[str] = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(media),
+        "-i",
+        str(audio),
+        "-map",
+        "0:v?",
+    ]
+    for i in range(n_audio):
+        if i == audio_stream_index:
+            cmd.extend(["-map", "1:a:0"])
+        else:
+            cmd.extend(["-map", f"0:a:{i}"])
+    cmd.extend(["-map", "0:s?", "-c:v", "copy", "-c:s", "copy", "-c:a", "copy"])
+    cmd.extend([f"-c:a:{audio_stream_index}", audio_codec])
+    lang = language or stream.language
+    track_title = title or stream.title
+    if lang:
+        cmd.extend([f"-metadata:s:a:{audio_stream_index}", f"language={lang}"])
+    if track_title:
+        cmd.extend([f"-metadata:s:a:{audio_stream_index}", f"title={track_title}"])
+    if "-vf" in cmd or "-filter_complex" in cmd:
+        raise RuntimeError("Refusing mux command that would filter/burn video")
+    cmd.append(str(out))
+    logger.debug("Replacing audio stream: %s", " ".join(cmd))
+    completed = subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if completed.returncode != 0:
+        stderr = (completed.stderr or "").strip()
+        raise RuntimeError(f"FFmpeg replace-audio failed: {stderr}")
+    return out
+
+
 def resolve_mkvmerge(mkvmerge_path: str) -> str:
     """Resolve ``mkvmerge`` executable path or raise ``MkvmergeNotFoundError``."""
     candidate = Path(mkvmerge_path)

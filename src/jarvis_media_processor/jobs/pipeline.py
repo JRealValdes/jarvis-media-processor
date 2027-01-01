@@ -30,6 +30,7 @@ from jarvis_media_processor.output.optimize import (
 from jarvis_media_processor.reconstruct.fine_warp_pipeline import fine_warp_reconstructed_audio
 from jarvis_media_processor.reconstruct.pipeline import reconstruct_donor_audio
 from jarvis_media_processor.report.sync_audit import audit_grafted_media, write_sync_audit
+from jarvis_media_processor.report.sync_correct import correct_grafted_media
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,9 @@ def run_graft_pipeline(
     cleanup_workspace_on_success: bool = False,
 ) -> JobRecord:
     """Run align → reconstruct → [fine-warp] → mux → [optimize] → sync audit.
+
+    If the audit fails on a correctable residual, warp the grafted track once,
+    remux, and audit again.
 
     Updates the store after each stage. Sources are never overwritten.
     Post-mux optimize runs only when enabled and size/codec gates say it helps.
@@ -332,6 +336,36 @@ def run_graft_pipeline(
         record.artifacts["sync_audit"] = audit_path
         record.notes.append(audit.summary_line())
         if audit.status == "fail":
+            emit(97.0, "sync_audit", "Correcting residual lag on output MKV")
+            try:
+                correction = correct_grafted_media(
+                    out,
+                    settings=cfg,
+                    base_language=params.base_audio_language or "eng",
+                    graft_language=params.donor_language,
+                    base_stream=params.base_audio_stream,
+                    work_dir=audit_dir / "correct",
+                    output_path=out,
+                    audit=audit,
+                )
+            except Exception as exc:
+                raise JobPipelineError(
+                    "sync_audit_error",
+                    f"Post-mux sync correction failed: {exc}",
+                    stage="sync_audit",
+                ) from exc
+            if correction.applied:
+                record.notes.append(
+                    f"Sync correction applied ({correction.reason}); "
+                    f"{correction.audit.summary_line()}"
+                )
+                audit = correction.audit
+                audit_path = write_sync_audit(audit, audit_dir / "sync_audit.json")
+                record.artifacts["sync_audit"] = audit_path
+                record.artifacts["output_mkv"] = out
+            else:
+                record.notes.append(f"Sync correction skipped: {correction.reason}")
+        if audit.status == "fail":
             detail = "; ".join(f.message for f in audit.findings if f.severity == "error")
             raise JobPipelineError(
                 "sync_audit_failed",
@@ -499,15 +533,14 @@ def resolve_job_fine_warp(
 ) -> tuple[bool, str]:
     """Decide whether to run fine-warp for this job.
 
-    ``None`` means auto: skip after a head/tail lock recipe, otherwise run.
+    ``None`` means auto: run on every recipe, including head/tail lock.
     Explicit ``True`` / ``False`` always win.
     """
     if requested is True:
         return True, "fine_warp enabled by job params"
     if requested is False:
         return False, "fine_warp skipped by job params"
-    if alignment_used_head_tail_lock(alignment_path):
-        return False, "fine_warp skipped after head/tail lock"
+    _ = alignment_path
     return True, "fine_warp enabled by default"
 
 

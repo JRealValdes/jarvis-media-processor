@@ -6,10 +6,10 @@ we use in code, issues, and regression fixtures.
 End-to-end CLI shape:
 
 ```text
-align → reconstruct → fine-warp → mux → [optimize if oversized] → sync audit
+align → reconstruct → fine-warp → mux → [optimize if oversized] → sync audit → [residual correct]
 ```
 
-`jmp job` / `batch` / `schedule` run that chain. Fine-warp stays on for the dense path. After a head/tail lock recipe it is skipped by default (`--fine-warp` forces it; `--skip-fine-warp` skips it on any path). After the final MKV exists, a post-mux sync audit measures grafted audio against the base reference on the output tracks.
+`jmp job` / `batch` / `schedule` run that chain. Fine-warp runs by default on every recipe, including head/tail lock (`--skip-fine-warp` disables it). After the final MKV exists, a post-mux sync audit measures grafted audio against the base reference on the output tracks. If that audit fails on a smooth residual, the grafted track is warped once from the audit lag field, remuxed, and audited again.
 
 ---
 
@@ -61,7 +61,7 @@ This is the only stage that **requires** the MKV/AVI. Title regression freezes l
 | Match frames | pHash correspondences → visual `TimePair`s | Match list inside the visual report |
 | Activity sync / chunking | Coarse speed/offset from activity envelopes | Pairs + optional `activity_sync.json` |
 
-Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp is also skipped unless `--fine-warp` is set. Post-export audit still runs.
+Perception for strategy-0 stops at frames + activity envelopes. If the cheap lock accepts, dense visual matching and curve-walk are skipped. Fine-warp still runs unless `--skip-fine-warp` is set. Post-export audit still runs.
 
 If appearance-based strategy-0 misses or rejects, align tries an automatic linear lock: correlate activity envelopes for the line of maximum coincidence, place head and tail locks on that prediction, then probe the interior. If the two-point refit drifts from that activity line, the recipe keeps the activity line. High cross-version pHash distance does not veto a strong activity lock. Recuts that do not follow one line still fall back to the dense pipeline.
 
@@ -71,7 +71,7 @@ Experimental listen check: `jmp align` / `jmp job submit` / `jmp batch` accept `
 
 Automatic head search starts in the first 120s and expands (up to 480s) when shared content starts later. Once head and tail locks exist, the fitted line is interpolated across the interior and extrapolated to `base=0` and the base duration. Reconstruct keeps that extrapolated donor audio; the span before the head lock is not treated as surplus.
 
-User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects a window starting at that whole second. Default window is 1s; `--lock-shot-window 2` covers two seconds when the cut is doubtful. Shot cuts are detected per timeline at frame precision inside that window, not from the 1 fps perception sample. If the window contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named window is an error. User-pinned locks skip automatic lock search and dense curve-walk. The fitted line is extrapolated to the start and end of both timelines; head/tail donor audio is kept and is not marked surplus. If the mapped donor end would pass the donor file, the keep span shrinks on both timelines so `donor ≈ speed × base + offset` still holds. Jobs that accept this recipe skip fine-warp unless `--fine-warp` is set.
+User-pinned locks (`jmp align` / `jmp job submit`): `--head-lock-base`, `--head-lock-donor`, `--tail-lock-base`, `--tail-lock-donor` (second precision). With `--lock-by-shot-cut`, each named value selects a window starting at that whole second. Default window is 1s; `--lock-shot-window 2` covers two seconds when the cut is doubtful. Shot cuts are detected per timeline at frame precision inside that window, not from the 1 fps perception sample. If the window contains **exactly one** cut, that cut timestamp is the lock: appearance is not compared across versions. Zero or several cuts in the named window is an error. User-pinned locks skip automatic lock search and dense curve-walk. The fitted line is extrapolated to the start and end of both timelines; head/tail donor audio is kept and is not marked surplus. If the mapped donor end would pass the donor file, the keep span shrinks on both timelines so `donor ≈ speed × base + offset` still holds. Jobs that accept this recipe still run fine-warp unless `--skip-fine-warp` is set.
 
 ### 3. Curve-walk (structure on the donor/base)
 
@@ -114,7 +114,7 @@ Regression: plan from golden segments without rendering WAV. Full render still n
 
 ### 6. Fine-warp — residual lip-sync
 
-Job default: **run** after the dense pipeline; **skip** after a head/tail lock recipe. Override with `--fine-warp` or `--skip-fine-warp`.
+Job default: **run** on every recipe, including head/tail lock. Override with `--skip-fine-warp`.
 
 Compares reconstructed WAV to **base track 0** via **onset envelopes** (not dialogue landmark snapping). Builds a **dense, slowly varying lag field** `L(t)` (local windows + pillars, interpolated) and remaps with `out[t] = recon[t + L(t)]`.
 
@@ -138,7 +138,7 @@ See also [docs/fine-warp.md](fine-warp.md).
 
 `graft_qa` checks the recipe. Fine-warp corrects residual lag on the reconstruct WAV **before** mux. Neither remeasures the muxed tracks.
 
-The sync audit extracts the base reference and grafted audio from the **output MKV**, probes lag across start / body / tail with a wide search window, and writes `sync_audit.json`. It does **not** rewrite audio. Negative lag means the grafted track is early.
+The sync audit extracts the base reference and grafted audio from the **output MKV**, probes lag across start / body / tail with a wide search window, and writes `sync_audit.json`. Negative lag means the grafted track is early. The audit itself does not rewrite audio. When the residual is smooth, a follow-up correction warps the grafted track with `out[t] = graft[t + L(t)]`, remuxes, and audits again. Chaotic or search-edge lag fields are refused.
 
 | Status | Meaning |
 |--------|---------|
@@ -146,7 +146,7 @@ The sync audit extracts the base reference and grafted audio from the **output M
 | `review` | Start or coverage could not be measured confidently |
 | `fail` | Confirmed residual exceeds the start / hard / p90 / tail / cluster limits. Isolated spikes are ignored. |
 
-A job fails on `fail`. `review` succeeds with a note. CLI: `jmp audit path/to/graft.mkv`.
+A job fails on `fail` after one correction attempt. `review` succeeds with a note. CLI: `jmp audit path/to/graft.mkv` (add `--correct` to warp a failed residual).
 
 ---
 
@@ -159,7 +159,7 @@ A job fails on `fail`. `review` succeeds with a note. CLI: `jmp audit path/to/gr
 | Curve-walk surplus/missing | **3 Curve-walk** |
 | Coarse cut/adjust from that | **4 Estimate** (recipe), then **5 Reconstruct** applies it |
 | Fine study by audio landmarks | Light **audio refine** inside align; the big residual pass is **6 Fine-warp** (onset envelopes, not landmark snap) |
-| Fine adjust | **6 Fine-warp** → **7 Mux** → **8 Sync audit** |
+| Fine adjust | **6 Fine-warp** → **7 Mux** → **8 Sync audit** → residual correct if needed |
 
 ---
 

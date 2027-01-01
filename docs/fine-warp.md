@@ -7,10 +7,10 @@ This pass does **not** re-detect surplus ads or missing-base gaps. Structure com
 ## Pipeline position
 
 ```text
-align → reconstruct → fine-warp → mux → sync audit
+align → reconstruct → fine-warp → mux → sync audit → [residual correct]
 ```
 
-`jmp job` / `batch` / `schedule` skip fine-warp after a head/tail lock recipe unless `--fine-warp` is set. The dense path still warps unless `--skip-fine-warp` is set. The standalone `jmp fine-warp` command is unchanged.
+`jmp job` / `batch` / `schedule` run fine-warp by default, including after a head/tail lock recipe (`--skip-fine-warp` disables it). The standalone `jmp fine-warp` command is unchanged. If the post-mux audit still fails on a smooth residual, the job warps the grafted track from the audit lag field, remuxes, and audits again.
 
 ```bash
 uv run jmp fine-warp path/to/base.mkv .jmp/reconstruct/donor_on_base.wav -w .jmp/fine-warp

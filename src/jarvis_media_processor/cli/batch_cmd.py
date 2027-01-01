@@ -118,8 +118,8 @@ def batch_run(
         typer.Option(
             "--fine-warp",
             help=(
-                "Run fine-warp even after a head/tail lock. "
-                "Head/tail jobs skip fine-warp by default."
+                "Force fine-warp. Jobs already run it by default; "
+                "use --skip-fine-warp to disable."
             ),
         ),
     ] = False,
